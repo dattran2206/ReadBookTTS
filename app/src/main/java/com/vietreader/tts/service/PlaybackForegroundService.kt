@@ -232,10 +232,7 @@ class PlaybackForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val isPlaying = repository.playbackState.value?.isPlaying == true
-        if (!isPlaying) {
-            handleStopCommand()
-        }
+        handleStopCommand()
         super.onTaskRemoved(rootIntent)
     }
 

@@ -3,6 +3,7 @@ package com.vietreader.tts.ui.reader
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -87,6 +88,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
@@ -94,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -278,6 +282,10 @@ fun ReaderScreen(
     }
 
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
+
     // In Driving Mode or when Keep Screen On option is enabled, keep screen awake
     val shouldKeepScreenOn = uiState.readerMode == ReaderMode.LISTEN || uiState.isKeepScreenOn
     DisposableEffect(shouldKeepScreenOn) {
@@ -371,7 +379,8 @@ fun ReaderScreen(
                         onPrevChapterClick = onPrevChapterClick,
                         onNextChapterClick = onNextChapterClick,
                         onTocClick = onTocClick,
-                        listState = listState
+                        listState = listState,
+                        isLandscape = isLandscape
                     )
 
                     // Bottom Audio Dock: slides down only the lower controls so Timeline remains visible when collapsed
@@ -391,6 +400,7 @@ fun ReaderScreen(
                         onSelectVoice = onSelectVoice,
                         onTocClick = onTocClick,
                         onBookmarkClick = onBookmarkClick,
+                        isLandscape = isLandscape,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
 
@@ -400,7 +410,7 @@ fun ReaderScreen(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 20.dp, bottom = 96.dp)
+                            .padding(end = 20.dp, bottom = if (isLandscape) 48.dp else 96.dp)
                             .size(44.dp)
                             .graphicsLayer {
                                 scaleX = fabProgress
@@ -439,7 +449,8 @@ fun ReaderScreen(
                         onSeekToSeconds = onSeekToSeconds,
                         onCycleSpeedClick = onCycleSpeedClick,
                         onOpenSleepTimerSheet = onOpenSleepTimerSheet,
-                        onExitDrivingMode = { onModeChange(ReaderMode.READ_ALONG) }
+                        onExitDrivingMode = { onModeChange(ReaderMode.READ_ALONG) },
+                        isLandscape = isLandscape
                     )
                 }
             }
@@ -524,7 +535,8 @@ private fun ReadAlongCanvas(
     onNextChapterClick: () -> Unit,
     onTocClick: () -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLandscape: Boolean = false
 ) {
     val canvasBgColor = Color(readingThemeMode.previewBgHex)
     val inkColor = Color(readingThemeMode.previewTextHex)
@@ -536,10 +548,10 @@ private fun ReadAlongCanvas(
             .fillMaxSize()
             .background(canvasBgColor),
         contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 16.dp,
-            bottom = 248.dp
+            start = if (isLandscape) 32.dp else 20.dp,
+            end = if (isLandscape) 32.dp else 20.dp,
+            top = if (isLandscape) 12.dp else 16.dp,
+            bottom = if (isLandscape) 84.dp else 248.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -800,7 +812,8 @@ private fun DrivingModeCanvas(
     onCycleSpeedClick: () -> Unit,
     onOpenSleepTimerSheet: () -> Unit,
     onExitDrivingMode: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLandscape: Boolean = false
 ) {
     val activeParagraphText = sentences.getOrNull(playbackState.activeSentenceIndex)?.text
         ?: playbackState.title
@@ -824,490 +837,725 @@ private fun DrivingModeCanvas(
     }
 
     val displaySentenceText = currentSentenceSpan?.text?.ifBlank { activeParagraphText } ?: activeParagraphText
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+    val sentenceBadgeText = remember(
+        sentences.size,
+        playbackState.activeSentenceIndex,
+        sentenceSpans.size,
+        currentSentenceSpan?.index
     ) {
-        // 1. Safety Mode Badge & Exit Button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = PrimaryContainer.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, Primary.copy(alpha = 0.3f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DirectionsCar,
-                        contentDescription = null,
-                        tint = Primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "CHẾ ĐỘ LÁI XE",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = Primary
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.WbSunny,
-                        contentDescription = null,
-                        tint = Primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Giữ sáng",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Primary
-                    )
-                }
-            }
+        if (sentences.isEmpty()) {
+            null
+        } else if (sentenceSpans.size > 1 && currentSentenceSpan != null) {
+            "${playbackState.activeSentenceIndex + 1} / ${sentences.size} • Câu ${currentSentenceSpan.index + 1}/${sentenceSpans.size}"
+        } else {
+            "${playbackState.activeSentenceIndex + 1} / ${sentences.size}"
+        }
+    }
 
+    if (isLandscape) {
+        val isCompactLandscape = LocalConfiguration.current.screenWidthDp < 720
+
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Left Pane: Large Focus Sentence Card
             Surface(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onExitDrivingMode),
-                shape = CircleShape,
-                color = SurfaceContainerHigh
+                    .weight(1.3f)
+                    .fillMaxHeight(),
+                shape = RoundedCornerShape(20.dp),
+                color = SurfaceContainerLowest,
+                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f)),
+                shadowElevation = 2.dp
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                        contentDescription = null,
-                        tint = OnSurface,
-                        modifier = Modifier.size(14.dp)
+                    // Header: Driving Badge + Sentence Counter + Chapter Title
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DrivingSafetyBadge(compact = true)
+                            if (sentenceBadgeText != null) {
+                                SentenceCounterBadge(badgeText = sentenceBadgeText)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = playbackState.chapterShortLabel.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = Primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OnSurfaceVariant
+                            )
+                            Text(
+                                text = playbackState.chapterTitle.substringAfter(":", playbackState.chapterTitle).trim(),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                ),
+                                color = OnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Center: Giant Active Sentence Display
+                    DrivingSentenceTextDisplay(
+                        displaySentenceText = displaySentenceText,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp)
                     )
-                    Text(
-                        text = "Về đọc sách",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp
-                        ),
-                        color = OnSurface
-                    )
+
+                    // Footer: Voice Name
+                    DrivingVoiceTag(voiceName = playbackState.voiceName)
                 }
             }
-        }
 
-        // 2. Center Focus Card: Large Active Sentence Display
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(vertical = 10.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = SurfaceContainerLowest,
-            border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f)),
-            shadowElevation = 2.dp
-        ) {
+            // Right Pane: Timeline, Large Transport Controls & Quick Utility Pills
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Chapter & Progress indicator
+                // Top Row: Remaining time + Exit Driving Mode Button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = playbackState.chapterShortLabel.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = Primary
-                        )
-                        Text(
-                            text = playbackState.chapterTitle.substringAfter(":", playbackState.chapterTitle).trim(),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
-                            ),
-                            color = OnSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (sentences.isNotEmpty()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = SurfaceContainer
-                        ) {
-                            val badgeText = if (sentenceSpans.size > 1 && currentSentenceSpan != null) {
-                                "${playbackState.activeSentenceIndex + 1} / ${sentences.size} • Câu ${currentSentenceSpan.index + 1}/${sentenceSpans.size}"
-                            } else {
-                                "${playbackState.activeSentenceIndex + 1} / ${sentences.size}"
-                            }
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
-                                ),
-                                color = OnSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Giant Active Sentence Text with smooth Sentence Paging (Phuong an 1)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedContent(
-                        targetState = displaySentenceText,
-                        transitionSpec = {
-                            fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
-                        },
-                        label = "driving_sentence_paging"
-                    ) { text ->
-                        val scrollState = rememberScrollState()
-                        val textLength = text.length
-                        val (fontSize, lineHeight) = when {
-                            textLength <= 80 -> 24.sp to 36.sp
-                            textLength <= 160 -> 22.sp to 33.sp
-                            else -> 20.sp to 30.sp
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(scrollState),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = text,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontFamily = HeadlineSerifFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = fontSize,
-                                    lineHeight = lineHeight
-                                ),
-                                color = OnSurface,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-
-                // Voice Tag
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RecordVoiceOver,
-                        contentDescription = null,
-                        tint = Primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = playbackState.voiceName,
+                        text = playbackState.remainingLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp
                         ),
-                        color = OnSurfaceVariant
+                        color = OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    DrivingExitChip(onClick = onExitDrivingMode)
+                }
+
+                // Middle: Timeline + Oversized Driving Controls
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    DrivingTimelineBar(
+                        playbackState = playbackState,
+                        onSeekToSeconds = onSeekToSeconds
+                    )
+
+                    DrivingTransportControls(
+                        isPlaying = playbackState.isPlaying,
+                        skipButtonSize = if (isCompactLandscape) 44.dp else 48.dp,
+                        seekButtonSize = if (isCompactLandscape) 46.dp else 50.dp,
+                        playButtonSize = if (isCompactLandscape) 64.dp else 72.dp,
+                        playIconSize = if (isCompactLandscape) 34.dp else 38.dp,
+                        onPrevSentenceClick = onPrevSentenceClick,
+                        onRewind15Click = onRewind15Click,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onForward15Click = onForward15Click,
+                        onNextSentenceClick = onNextSentenceClick
                     )
                 }
+
+                // Bottom: Quick Utility Pills (Speed & Sleep Timer)
+                DrivingUtilityPills(
+                    playbackSpeed = playbackState.playbackSpeed,
+                    sleepTimerMinutes = sleepTimerMinutes,
+                    onCycleSpeedClick = onCycleSpeedClick,
+                    onOpenSleepTimerSheet = onOpenSleepTimerSheet
+                )
             }
         }
-
-        // 3. Large Timeline Bar
+    } else {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            val totalSec = playbackState.totalSeconds.coerceAtLeast(1)
-            val currentSec = playbackState.currentSeconds.coerceIn(0, totalSec)
-            val progress = currentSec.toFloat() / totalSec.toFloat()
-
-            Slider(
-                value = progress,
-                onValueChange = { frac ->
-                    val targetSec = (frac * totalSec.toFloat()).toInt()
-                    onSeekToSeconds(targetSec)
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = Primary,
-                    activeTrackColor = Primary,
-                    inactiveTrackColor = SurfaceContainerHigh
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-            )
-
+            // 1. Safety Mode Badge & Exit Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DrivingSafetyBadge(compact = false)
+                DrivingExitChip(onClick = onExitDrivingMode)
+            }
+
+            // 2. Center Focus Card: Large Active Sentence Display
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(vertical = 10.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = SurfaceContainerLowest,
+                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f)),
+                shadowElevation = 2.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Chapter & Progress indicator
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = playbackState.chapterShortLabel.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = Primary
+                            )
+                            Text(
+                                text = playbackState.chapterTitle.substringAfter(":", playbackState.chapterTitle).trim(),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                color = OnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (sentenceBadgeText != null) {
+                            SentenceCounterBadge(badgeText = sentenceBadgeText)
+                        }
+                    }
+
+                    // Giant Active Sentence Text with smooth Sentence Paging (Phuong an 1)
+                    DrivingSentenceTextDisplay(
+                        displaySentenceText = displaySentenceText,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 12.dp)
+                    )
+
+                    // Voice Tag
+                    DrivingVoiceTag(voiceName = playbackState.voiceName)
+                }
+            }
+
+            // 3. Large Timeline Bar
+            DrivingTimelineBar(
+                playbackState = playbackState,
+                onSeekToSeconds = onSeekToSeconds,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 4. Oversized Driving Controller Buttons
+            DrivingTransportControls(
+                isPlaying = playbackState.isPlaying,
+                skipButtonSize = 54.dp,
+                seekButtonSize = 56.dp,
+                playButtonSize = 84.dp,
+                playIconSize = 44.dp,
+                onPrevSentenceClick = onPrevSentenceClick,
+                onRewind15Click = onRewind15Click,
+                onTogglePlayPause = onTogglePlayPause,
+                onForward15Click = onForward15Click,
+                onNextSentenceClick = onNextSentenceClick
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 5. Quick Utility Pills (Tốc độ, Hẹn giờ)
+            DrivingUtilityPills(
+                playbackSpeed = playbackState.playbackSpeed,
+                sleepTimerMinutes = sleepTimerMinutes,
+                onCycleSpeedClick = onCycleSpeedClick,
+                onOpenSleepTimerSheet = onOpenSleepTimerSheet
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrivingSafetyBadge(compact: Boolean) {
+    Surface(
+        shape = CircleShape,
+        color = PrimaryContainer.copy(alpha = 0.15f),
+        border = BorderStroke(1.dp, Primary.copy(alpha = 0.3f))
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DirectionsCar,
+                contentDescription = null,
+                tint = Primary,
+                modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+            )
+            Text(
+                text = "CHẾ ĐỘ LÁI XE",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    letterSpacing = 0.5.sp
+                ),
+                color = Primary
+            )
+            Spacer(modifier = Modifier.width(1.dp))
+            Icon(
+                imageVector = Icons.Outlined.WbSunny,
+                contentDescription = null,
+                tint = Primary,
+                modifier = Modifier.size(if (compact) 12.dp else 14.dp)
+            )
+            Text(
+                text = "Giữ sáng",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrivingExitChip(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = SurfaceContainerHigh
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                contentDescription = null,
+                tint = OnSurface,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Về đọc sách",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp
+                ),
+                color = OnSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun SentenceCounterBadge(badgeText: String) {
+    Surface(
+        shape = CircleShape,
+        color = SurfaceContainer
+    ) {
+        Text(
+            text = badgeText,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp
+            ),
+            color = OnSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun DrivingSentenceTextDisplay(
+    displaySentenceText: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = displaySentenceText,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+            },
+            label = "driving_sentence_paging"
+        ) { text ->
+            val scrollState = rememberScrollState()
+            val textLength = text.length
+            val (fontSize, lineHeight) = when {
+                textLength <= 80 -> 24.sp to 36.sp
+                textLength <= 160 -> 22.sp to 33.sp
+                else -> 20.sp to 30.sp
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = playbackState.currentTime,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                    text = text,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = HeadlineSerifFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight
                     ),
-                    color = OnSurfaceVariant
+                    color = OnSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Text(
-                    text = playbackState.remainingLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = OnSurfaceVariant
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrivingVoiceTag(voiceName: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.RecordVoiceOver,
+            contentDescription = null,
+            tint = Primary,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = voiceName,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = OnSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun DrivingTimelineBar(
+    playbackState: PlaybackState,
+    onSeekToSeconds: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        val totalSec = playbackState.totalSeconds.coerceAtLeast(1)
+        val currentSec = playbackState.currentSeconds.coerceIn(0, totalSec)
+        val progress = currentSec.toFloat() / totalSec.toFloat()
+
+        Slider(
+            value = progress,
+            onValueChange = { frac ->
+                val targetSec = (frac * totalSec.toFloat()).toInt()
+                onSeekToSeconds(targetSec)
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = Primary,
+                activeTrackColor = Primary,
+                inactiveTrackColor = SurfaceContainerHigh
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = playbackState.currentTime,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = OnSurfaceVariant
+            )
+            Text(
+                text = playbackState.remainingLabel,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = OnSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrivingTransportControls(
+    isPlaying: Boolean,
+    skipButtonSize: Dp,
+    seekButtonSize: Dp,
+    playButtonSize: Dp,
+    playIconSize: Dp,
+    onPrevSentenceClick: () -> Unit,
+    onRewind15Click: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onForward15Click: () -> Unit,
+    onNextSentenceClick: () -> Unit
+) {
+    val skipIconSize = if (skipButtonSize >= 52.dp) 28.dp else 24.dp
+    val seekIconSize = if (seekButtonSize >= 54.dp) 22.dp else 20.dp
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(skipButtonSize)
+                .clip(CircleShape)
+                .clickable(onClick = onPrevSentenceClick),
+            shape = CircleShape,
+            color = SurfaceContainerHigh,
+            border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.SkipPrevious,
+                    contentDescription = "Chương trước",
+                    tint = OnSurface,
+                    modifier = Modifier.size(skipIconSize)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        DrivingSeekCircleButton(
+            icon = Icons.Filled.Replay10,
+            contentDescription = "Lùi 15 giây",
+            size = seekButtonSize,
+            iconSize = seekIconSize,
+            onClick = onRewind15Click
+        )
 
-        // 4. Oversized Driving Controller Buttons
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            modifier = Modifier
+                .size(playButtonSize)
+                .clip(CircleShape)
+                .clickable(onClick = onTogglePlayPause),
+            shape = CircleShape,
+            color = Primary,
+            shadowElevation = 6.dp
         ) {
-            // Chương trước (54dp)
-            Surface(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onPrevSentenceClick),
-                shape = CircleShape,
-                color = SurfaceContainerHigh,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.SkipPrevious,
-                        contentDescription = "Chương trước",
-                        tint = OnSurface,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-
-            // Lùi 15s (56dp)
-            Surface(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onRewind15Click),
-                shape = CircleShape,
-                color = SurfaceContainerHigh,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Replay10,
-                        contentDescription = "Lùi 15 giây",
-                        tint = OnSurface,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "15s",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = OnSurfaceVariant
-                    )
-                }
-            }
-
-            // Nút Play / Pause KHỔNG LỒ (84dp)
-            Surface(
-                modifier = Modifier
-                    .size(84.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onTogglePlayPause),
-                shape = CircleShape,
-                color = Primary,
-                shadowElevation = 6.dp
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Tạm dừng" else "Phát",
-                        tint = OnPrimary,
-                        modifier = Modifier.size(44.dp)
-                    )
-                }
-            }
-
-            // Tua 15s (56dp)
-            Surface(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onForward15Click),
-                shape = CircleShape,
-                color = SurfaceContainerHigh,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Forward10,
-                        contentDescription = "Tua 15 giây",
-                        tint = OnSurface,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "15s",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = OnSurfaceVariant
-                    )
-                }
-            }
-
-            // Chương tiếp (54dp)
-            Surface(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onNextSentenceClick),
-                shape = CircleShape,
-                color = SurfaceContainerHigh,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.SkipNext,
-                        contentDescription = "Chương tiếp theo",
-                        tint = OnSurface,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                    tint = OnPrimary,
+                    modifier = Modifier.size(playIconSize)
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        DrivingSeekCircleButton(
+            icon = Icons.Filled.Forward10,
+            contentDescription = "Tua 15 giây",
+            size = seekButtonSize,
+            iconSize = seekIconSize,
+            onClick = onForward15Click
+        )
 
-        // 5. Quick Utility Pills (Tốc độ, Hẹn giờ)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            modifier = Modifier
+                .size(skipButtonSize)
+                .clip(CircleShape)
+                .clickable(onClick = onNextSentenceClick),
+            shape = CircleShape,
+            color = SurfaceContainerHigh,
+            border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
         ) {
-            // Nút Tốc độ đọc (height 44dp)
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onCycleSpeedClick),
-                shape = RoundedCornerShape(12.dp),
-                color = SurfaceContainerHigh,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.3f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Speed,
-                        contentDescription = null,
-                        tint = Primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${"%.2f".format(playbackState.playbackSpeed).trimEnd('0').trimEnd('.')}x",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        ),
-                        color = OnSurface
-                    )
-                }
-            }
-
-            // Nút Hẹn giờ tắt (height 44dp)
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onOpenSleepTimerSheet),
-                shape = RoundedCornerShape(12.dp),
-                color = if (sleepTimerMinutes > 0) PrimaryContainer.copy(alpha = 0.2f) else SurfaceContainerHigh,
-                border = BorderStroke(
-                    1.dp,
-                    if (sleepTimerMinutes > 0) Primary.copy(alpha = 0.4f) else OutlineVariant.copy(alpha = 0.3f)
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.SkipNext,
+                    contentDescription = "Chương tiếp theo",
+                    tint = OnSurface,
+                    modifier = Modifier.size(skipIconSize)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrivingSeekCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = SurfaceContainerHigh,
+        border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = OnSurface,
+                modifier = Modifier.size(iconSize)
+            )
+            Text(
+                text = "15s",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = OnSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrivingUtilityPills(
+    playbackSpeed: Float,
+    sleepTimerMinutes: Int,
+    onCycleSpeedClick: () -> Unit,
+    onOpenSleepTimerSheet: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onCycleSpeedClick),
+            shape = RoundedCornerShape(12.dp),
+            color = SurfaceContainerHigh,
+            border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.3f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Timer,
-                        contentDescription = null,
-                        tint = if (sleepTimerMinutes > 0) Primary else OnSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (sleepTimerMinutes > 0) "${sleepTimerMinutes}p" else "Hẹn giờ",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        ),
-                        color = if (sleepTimerMinutes > 0) Primary else OnSurface
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Speed,
+                    contentDescription = null,
+                    tint = Primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "${"%.2f".format(playbackSpeed).trimEnd('0').trimEnd('.')}x",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = OnSurface
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenSleepTimerSheet),
+            shape = RoundedCornerShape(12.dp),
+            color = if (sleepTimerMinutes > 0) PrimaryContainer.copy(alpha = 0.2f) else SurfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                if (sleepTimerMinutes > 0) Primary.copy(alpha = 0.4f) else OutlineVariant.copy(alpha = 0.3f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Timer,
+                    contentDescription = null,
+                    tint = if (sleepTimerMinutes > 0) Primary else OnSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (sleepTimerMinutes > 0) "${sleepTimerMinutes}p" else "Hẹn giờ",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = if (sleepTimerMinutes > 0) Primary else OnSurface
+                )
             }
         }
     }

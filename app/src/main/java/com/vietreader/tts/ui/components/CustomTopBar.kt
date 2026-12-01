@@ -1,5 +1,6 @@
 package com.vietreader.tts.ui.components
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -513,147 +515,246 @@ fun ReaderTopBar(
     onNavigateToSettings: () -> Unit = {},
     onOpenSleepTimerSheet: () -> Unit = onCycleSleepTimer
 ) {
-    CustomTopBar(
-        title = bookTitle,
-        modifier = modifier,
-        navigationIcon = {
-            TopBarIconButton(
-                icon = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = "Thu nhỏ trình phát",
-                onClick = onBackClick,
-                tint = OnSurface,
-                buttonSize = 40.dp,
-                iconSize = 26.dp
-            )
-        },
-        centerContent = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "ĐANG PHÁT",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.8.sp
-                    ),
-                    color = Primary
-                )
-                Text(
-                    text = bookTitle,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = OnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 180.dp)
-                )
-            }
-        },
-        actions = {
-            if (onOpenTocClick != null) {
-                TopBarIconButton(
-                    icon = Icons.AutoMirrored.Outlined.MenuBook,
-                    contentDescription = "Mục lục chương",
-                    onClick = onOpenTocClick,
-                    tint = OnSurface,
-                    buttonSize = 38.dp,
-                    iconSize = 22.dp
-                )
-            }
-            if (onOpenAppearanceClick != null) {
-                Surface(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenAppearanceClick),
-                    shape = CircleShape,
-                    color = SurfaceContainer
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Aa",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            ),
-                            color = OnSurface
-                        )
-                    }
-                }
-            }
-            Box {
-                TopBarIconButton(
-                    icon = Icons.Outlined.MoreVert,
-                    contentDescription = "Tùy chọn khác",
-                    onClick = onToggleOverflowMenu,
-                    tint = OnSurface,
-                    buttonSize = 40.dp,
-                    iconSize = 24.dp
-                )
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
 
-                ReaderOverflowDropdown(
-                    expanded = isOverflowMenuExpanded,
-                    sleepTimerMinutes = sleepTimerMinutes,
-                    readerMode = readerMode,
-                    isAutoScrollEnabled = isAutoScrollEnabled,
-                    highlightLevel = highlightLevel,
-                    isKeepScreenOn = isKeepScreenOn,
-                    onDismiss = onDismissOverflowMenu,
-                    onModeChange = onModeChange,
-                    onOpenSleepTimerSheet = onOpenSleepTimerSheet,
-                    onCycleSleepTimer = onCycleSleepTimer,
-                    onToggleAutoScroll = onToggleAutoScroll,
-                    onHighlightLevelChange = onHighlightLevelChange,
-                    onToggleKeepScreenOn = onToggleKeepScreenOn,
-                    onNavigateToVoiceManagement = onNavigateToVoiceManagement,
-                    onNavigateToSettings = onNavigateToSettings
-                )
-            }
-        },
-        bottomContent = {
-            // Mode Selector: Nghe vs Đọc đồng bộ
-            Box(
+    val readerActions: @Composable RowScope.() -> Unit = {
+        if (onOpenTocClick != null) {
+            TopBarIconButton(
+                icon = Icons.AutoMirrored.Outlined.MenuBook,
+                contentDescription = "Mục lục chương",
+                onClick = onOpenTocClick,
+                tint = OnSurface,
+                buttonSize = 38.dp,
+                iconSize = 22.dp
+            )
+        }
+        if (onOpenAppearanceClick != null) {
+            Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 10.dp),
-                contentAlignment = Alignment.Center
+                    .height(32.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenAppearanceClick),
+                shape = CircleShape,
+                color = SurfaceContainer
             ) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 320.dp)
-                        .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(SurfaceContainerHigh)
-                        .padding(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier.padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    ReaderModeSegButton(
-                        mode = ReaderMode.LISTEN,
-                        icon = Icons.Outlined.DirectionsCar,
-                        selected = readerMode == ReaderMode.LISTEN,
-                        onClick = { onModeChange(ReaderMode.LISTEN) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ReaderModeSegButton(
-                        mode = ReaderMode.READ_ALONG,
-                        icon = Icons.AutoMirrored.Outlined.MenuBook,
-                        selected = readerMode == ReaderMode.READ_ALONG,
-                        onClick = { onModeChange(ReaderMode.READ_ALONG) },
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "Aa",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        ),
+                        color = OnSurface
                     )
                 }
             }
         }
-    )
+        Box {
+            TopBarIconButton(
+                icon = Icons.Outlined.MoreVert,
+                contentDescription = "Tùy chọn khác",
+                onClick = onToggleOverflowMenu,
+                tint = OnSurface,
+                buttonSize = 40.dp,
+                iconSize = 24.dp
+            )
+
+            ReaderOverflowDropdown(
+                expanded = isOverflowMenuExpanded,
+                sleepTimerMinutes = sleepTimerMinutes,
+                readerMode = readerMode,
+                isAutoScrollEnabled = isAutoScrollEnabled,
+                highlightLevel = highlightLevel,
+                isKeepScreenOn = isKeepScreenOn,
+                onDismiss = onDismissOverflowMenu,
+                onModeChange = onModeChange,
+                onOpenSleepTimerSheet = onOpenSleepTimerSheet,
+                onCycleSleepTimer = onCycleSleepTimer,
+                onToggleAutoScroll = onToggleAutoScroll,
+                onHighlightLevelChange = onHighlightLevelChange,
+                onToggleKeepScreenOn = onToggleKeepScreenOn,
+                onNavigateToVoiceManagement = onNavigateToVoiceManagement,
+                onNavigateToSettings = onNavigateToSettings
+            )
+        }
+    }
+
+    if (isLandscape) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TopBarIconButton(
+                            icon = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Thu nhỏ trình phát",
+                            onClick = onBackClick,
+                            tint = OnSurface,
+                            buttonSize = 36.dp,
+                            iconSize = 24.dp
+                        )
+                        Column(
+                            modifier = Modifier.widthIn(max = 200.dp),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "ĐANG PHÁT",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = Primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = bookTitle,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = OnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    ReaderModeSelector(
+                        readerMode = readerMode,
+                        onModeChange = onModeChange,
+                        modifier = Modifier.widthIn(max = 260.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = readerActions
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = OutlineVariant.copy(alpha = 0.35f)
+                )
+            }
+        }
+    } else {
+        CustomTopBar(
+            title = bookTitle,
+            modifier = modifier,
+            navigationIcon = {
+                TopBarIconButton(
+                    icon = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Thu nhỏ trình phát",
+                    onClick = onBackClick,
+                    tint = OnSurface,
+                    buttonSize = 40.dp,
+                    iconSize = 26.dp
+                )
+            },
+            centerContent = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "ĐANG PHÁT",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = Primary
+                    )
+                    Text(
+                        text = bookTitle,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 180.dp)
+                    )
+                }
+            },
+            actions = readerActions,
+            bottomContent = {
+                // Mode Selector: Nghe vs Đọc đồng bộ
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ReaderModeSelector(
+                        readerMode = readerMode,
+                        onModeChange = onModeChange,
+                        modifier = Modifier
+                            .widthIn(max = 320.dp)
+                            .fillMaxWidth()
+                    )
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReaderModeSelector(
+    readerMode: ReaderMode,
+    onModeChange: (ReaderMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(SurfaceContainerHigh)
+            .padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ReaderModeSegButton(
+            mode = ReaderMode.LISTEN,
+            icon = Icons.Outlined.DirectionsCar,
+            selected = readerMode == ReaderMode.LISTEN,
+            onClick = { onModeChange(ReaderMode.LISTEN) },
+            modifier = Modifier.weight(1f)
+        )
+        ReaderModeSegButton(
+            mode = ReaderMode.READ_ALONG,
+            icon = Icons.AutoMirrored.Outlined.MenuBook,
+            selected = readerMode == ReaderMode.READ_ALONG,
+            onClick = { onModeChange(ReaderMode.READ_ALONG) },
+            modifier = Modifier.weight(1f)
+        )
+    }
 }
 
 @Composable
@@ -673,7 +774,7 @@ private fun ReaderModeSegButton(
         shadowElevation = if (selected) 1.dp else 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -683,14 +784,16 @@ private fun ReaderModeSegButton(
                 tint = if (selected) OnPrimaryContainer else OnSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = mode.label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                color = if (selected) OnPrimaryContainer else OnSurfaceVariant
+                color = if (selected) OnPrimaryContainer else OnSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

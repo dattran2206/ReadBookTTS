@@ -62,6 +62,7 @@ interface BookRepository {
     fun addPronunciationRule(originalWord: String, spokenReplacement: String)
     fun deletePronunciationRule(ruleId: String)
     fun updateAppearanceSettings(themeMode: ReadingThemeMode, fontSizePx: Int)
+    fun updateDrivingFontSize(fontSizeSp: Int)
     fun updateHighlightLevel(level: HighlightLevel)
     fun setKeepScreenOn(enabled: Boolean)
     fun updateAudioPlaybackSettings(autoScrollEnabled: Boolean, stopAtEndOfChapter: Boolean)

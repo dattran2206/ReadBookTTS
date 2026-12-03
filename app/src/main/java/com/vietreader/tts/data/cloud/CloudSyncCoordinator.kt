@@ -108,6 +108,7 @@ class CloudSyncCoordinator(
             put("userRoleBadge", settings.userRoleBadge)
             put("themeMode", settings.themeMode.name)
             put("fontSizePx", settings.fontSizePx)
+            put("drivingFontSizeSp", settings.drivingFontSizeSp)
             put("autoScrollEnabled", settings.autoScrollEnabled)
             put("keepScreenOn", settings.keepScreenOn)
             put("stopAtEndOfChapter", settings.stopAtEndOfChapter)
@@ -442,6 +443,7 @@ class CloudSyncCoordinator(
                 userRoleBadge = sObj.optString("userRoleBadge", currentSettings.userRoleBadge),
                 themeMode = theme,
                 fontSizePx = sObj.optInt("fontSizePx", currentSettings.fontSizePx),
+                drivingFontSizeSp = sObj.optInt("drivingFontSizeSp", currentSettings.drivingFontSizeSp).coerceIn(24, 52),
                 autoScrollEnabled = sObj.optBoolean("autoScrollEnabled", currentSettings.autoScrollEnabled),
                 keepScreenOn = sObj.optBoolean("keepScreenOn", currentSettings.keepScreenOn),
                 stopAtEndOfChapter = sObj.optBoolean("stopAtEndOfChapter", currentSettings.stopAtEndOfChapter),

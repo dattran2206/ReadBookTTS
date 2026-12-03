@@ -68,6 +68,107 @@ object VietnameseTextHighlighter {
         return spans.ifEmpty { listOf(TextSentenceSpan(0, 0, text.length, text)) }
     }
 
+    private val CLAUSE_BREAK_CHARS = setOf(',', ';', ':', '—', '–', ')', '”', '"', '…')
+
+    /**
+     * Splits paragraph text into glanceable 2-3 line subtitle blocks for Driving Mode (`A1`),
+     * breaking very long sentences at natural clause punctuation or balanced word boundaries and
+     * merging short consecutive chunks so blocks fill ~2-3 lines without rapid single-line flashing.
+     */
+    fun getDrivingPhraseSpans(
+        text: String,
+        maxWordsPerPhrase: Int = 18
+    ): List<TextSentenceSpan> {
+        if (text.isBlank()) return emptyList()
+        val limit = maxWordsPerPhrase.coerceAtLeast(6)
+        val minWordsBeforePunct = (limit * 0.55f).toInt().coerceAtLeast(5)
+        val sentenceSpans = getSentenceSpans(text)
+        val rawChunks = mutableListOf<Pair<TextSentenceSpan, Int>>()
+
+        for (sentence in sentenceSpans) {
+            val slice = text.substring(sentence.start, sentence.end)
+            val words = getWordSpans(slice)
+            if (words.isEmpty()) continue
+            if (words.size <= limit) {
+                val absStart = sentence.start + words.first().start
+                val absEnd = sentence.start + words.last().end
+                val phraseText = text.substring(absStart, absEnd).trim()
+                if (phraseText.isNotEmpty()) {
+                    rawChunks.add(TextSentenceSpan(0, absStart, absEnd, phraseText) to words.size)
+                }
+                continue
+            }
+
+            var pos = 0
+            while (pos < words.size) {
+                val remaining = words.size - pos
+                val endWordIdx = if (remaining <= limit) {
+                    words.lastIndex
+                } else {
+                    val windowEnd = minOf(pos + limit - 1, words.lastIndex)
+                    val punctSearchStart = minOf(pos + minWordsBeforePunct - 1, windowEnd)
+                    var punctBreak = -1
+                    for (k in windowEnd downTo punctSearchStart) {
+                        val token = words[k].word
+                        val lastCh = token.lastOrNull()
+                        if (lastCh in CLAUSE_BREAK_CHARS || token.endsWith("...")) {
+                            if (words.size - (k + 1) >= 4) {
+                                punctBreak = k
+                                break
+                            }
+                        }
+                    }
+                    when {
+                        punctBreak >= punctSearchStart -> punctBreak
+                        remaining - limit in 1..4 && remaining <= limit + 4 -> {
+                            pos + ((remaining + 1) / 2) - 1
+                        }
+                        else -> windowEnd
+                    }
+                }
+
+                val absStart = sentence.start + words[pos].start
+                val absEnd = sentence.start + words[endWordIdx].end
+                val phraseText = text.substring(absStart, absEnd).trim()
+                if (phraseText.isNotEmpty()) {
+                    val wordCount = endWordIdx - pos + 1
+                    rawChunks.add(TextSentenceSpan(0, absStart, absEnd, phraseText) to wordCount)
+                }
+                pos = endWordIdx + 1
+            }
+        }
+
+        if (rawChunks.isEmpty()) {
+            return listOf(TextSentenceSpan(0, 0, text.length, text))
+        }
+
+        // Merge consecutive short sentences/chunks within the paragraph up to `limit` words
+        val merged = mutableListOf<TextSentenceSpan>()
+        var currentSpan = rawChunks[0].first
+        var currentWords = rawChunks[0].second
+
+        for (i in 1 until rawChunks.size) {
+            val (nextSpan, nextWords) = rawChunks[i]
+            if (currentWords + nextWords <= limit) {
+                val combinedText = text.substring(currentSpan.start, nextSpan.end).trim()
+                currentSpan = TextSentenceSpan(
+                    index = 0,
+                    start = currentSpan.start,
+                    end = nextSpan.end,
+                    text = combinedText
+                )
+                currentWords += nextWords
+            } else {
+                merged.add(currentSpan.copy(index = merged.size))
+                currentSpan = nextSpan
+                currentWords = nextWords
+            }
+        }
+        merged.add(currentSpan.copy(index = merged.size))
+
+        return merged
+    }
+
     /**
      * Splits text into individual words with exact character offsets.
      */

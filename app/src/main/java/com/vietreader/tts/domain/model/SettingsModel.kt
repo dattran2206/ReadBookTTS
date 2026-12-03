@@ -45,6 +45,7 @@ data class AppSettings(
     val totalBooksRead: Int = 0,
     val themeMode: ReadingThemeMode = ReadingThemeMode.IVORY,
     val fontSizePx: Int = 17,
+    val drivingFontSizeSp: Int = 36,
     val autoScrollEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
     val stopAtEndOfChapter: Boolean = false,

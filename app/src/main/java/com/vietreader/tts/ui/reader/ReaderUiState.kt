@@ -25,6 +25,7 @@ data class ReaderUiState(
     val highlightLevel: HighlightLevel = HighlightLevel.SENTENCE,
     val readingThemeMode: ReadingThemeMode = ReadingThemeMode.IVORY,
     val fontSizePx: Int = 17,
+    val drivingFontSizeSp: Int = 36,
     val currentChapterNumber: Int = 1,
     val totalChaptersCount: Int = 1,
     val chapters: List<BookChapter> = emptyList(),

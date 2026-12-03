@@ -81,6 +81,7 @@ class ReaderViewModel(
             highlightLevel = appSettings.highlightLevel,
             readingThemeMode = appSettings.themeMode,
             fontSizePx = appSettings.fontSizePx,
+            drivingFontSizeSp = appSettings.drivingFontSizeSp,
             currentChapterNumber = currentBook?.currentChapterNumber ?: 1,
             totalChaptersCount = currentBook?.totalChaptersCount ?: (currentBook?.chapters?.size ?: 1),
             chapters = currentBook?.chapters.orEmpty(),
@@ -109,6 +110,7 @@ class ReaderViewModel(
                 highlightLevel = settings.highlightLevel,
                 readingThemeMode = settings.themeMode,
                 fontSizePx = settings.fontSizePx,
+                drivingFontSizeSp = settings.drivingFontSizeSp,
                 currentChapterNumber = currentBook?.currentChapterNumber ?: 1,
                 totalChaptersCount = currentBook?.totalChaptersCount ?: (currentBook?.chapters?.size ?: 1),
                 chapters = currentBook?.chapters.orEmpty()
@@ -262,5 +264,15 @@ class ReaderViewModel(
 
     fun onUpdateAppearance(themeMode: ReadingThemeMode, fontSizePx: Int) {
         repository.updateAppearanceSettings(themeMode, fontSizePx)
+    }
+
+    fun onDecreaseDrivingFontSize() {
+        val current = repository.appSettings.value.drivingFontSizeSp
+        repository.updateDrivingFontSize((current - 4).coerceAtLeast(24))
+    }
+
+    fun onIncreaseDrivingFontSize() {
+        val current = repository.appSettings.value.drivingFontSizeSp
+        repository.updateDrivingFontSize((current + 4).coerceAtMost(52))
     }
 }

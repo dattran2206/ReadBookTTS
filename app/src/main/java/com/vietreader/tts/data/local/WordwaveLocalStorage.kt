@@ -318,6 +318,7 @@ class WordwaveLocalStorage(private val context: Context) {
             totalBooksRead = totalBooks,
             themeMode = theme,
             fontSizePx = prefs.getInt("fontSizePx", 17),
+            drivingFontSizeSp = prefs.getInt("drivingFontSizeSp", 36).coerceIn(24, 52),
             autoScrollEnabled = prefs.getBoolean("autoScrollEnabled", true),
             keepScreenOn = prefs.getBoolean("keepScreenOn", false),
             stopAtEndOfChapter = prefs.getBoolean("stopAtEndOfChapter", false),
@@ -342,6 +343,7 @@ class WordwaveLocalStorage(private val context: Context) {
             .putString("userRoleBadge", settings.userRoleBadge)
             .putString("themeMode", settings.themeMode.name)
             .putInt("fontSizePx", settings.fontSizePx)
+            .putInt("drivingFontSizeSp", settings.drivingFontSizeSp.coerceIn(24, 52))
             .putBoolean("autoScrollEnabled", settings.autoScrollEnabled)
             .putBoolean("keepScreenOn", settings.keepScreenOn)
             .putBoolean("stopAtEndOfChapter", settings.stopAtEndOfChapter)

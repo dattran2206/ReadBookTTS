@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SkipNext
@@ -57,6 +59,8 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -190,7 +194,9 @@ fun ReaderRoute(
         onNavigateToVoiceManagement = onNavigateToVoiceManagement,
         onNavigateToSettings = onNavigateToSettings,
         onPrevChapterClick = viewModel::onPreviousChapterClick,
-        onNextChapterClick = viewModel::onNextChapterClick
+        onNextChapterClick = viewModel::onNextChapterClick,
+        onDecreaseDrivingFontSize = viewModel::onDecreaseDrivingFontSize,
+        onIncreaseDrivingFontSize = viewModel::onIncreaseDrivingFontSize
     )
 }
 
@@ -238,7 +244,9 @@ fun ReaderScreen(
     onNavigateToVoiceManagement: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onPrevChapterClick: () -> Unit = {},
-    onNextChapterClick: () -> Unit = {}
+    onNextChapterClick: () -> Unit = {},
+    onDecreaseDrivingFontSize: () -> Unit = {},
+    onIncreaseDrivingFontSize: () -> Unit = {}
 ) {
     // Khởi tạo ngay vị trí câu đang đọc từ frame đầu tiên để không bị hiện đầu chương rồi mới giật nảy xuống câu
     val initialSentenceItemIndex = remember(uiState.playbackState.bookId, uiState.currentChapterNumber) {
@@ -285,6 +293,7 @@ fun ReaderScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         configuration.screenWidthDp > configuration.screenHeightDp
+    val isLandscapeDriving = uiState.readerMode == ReaderMode.LISTEN && isLandscape
 
     // In Driving Mode or when Keep Screen On option is enabled, keep screen awake
     val shouldKeepScreenOn = uiState.readerMode == ReaderMode.LISTEN || uiState.isKeepScreenOn
@@ -332,28 +341,30 @@ fun ReaderScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            ReaderTopBar(
-                bookTitle = uiState.playbackState.title,
-                readerMode = uiState.readerMode,
-                isOverflowMenuExpanded = uiState.isOverflowMenuExpanded,
-                sleepTimerMinutes = uiState.sleepTimerMinutes,
-                isAutoScrollEnabled = uiState.isAutoScrollEnabled,
-                highlightLevel = uiState.highlightLevel,
-                isKeepScreenOn = uiState.isKeepScreenOn,
-                onBackClick = onBackClick,
-                onModeChange = onModeChange,
-                onToggleOverflowMenu = onToggleOverflowMenu,
-                onDismissOverflowMenu = onDismissOverflowMenu,
-                onCycleSleepTimer = onCycleSleepTimer,
-                onOpenSleepTimerSheet = onOpenSleepTimerSheet,
-                onToggleAutoScroll = onToggleAutoScroll,
-                onHighlightLevelChange = onHighlightLevelChange,
-                onToggleKeepScreenOn = onToggleKeepScreenOn,
-                onOpenTocClick = onTocClick,
-                onOpenAppearanceClick = onOpenAppearanceSheet,
-                onNavigateToVoiceManagement = onNavigateToVoiceManagement,
-                onNavigateToSettings = onNavigateToSettings
-            )
+            if (!isLandscapeDriving) {
+                ReaderTopBar(
+                    bookTitle = uiState.playbackState.title,
+                    readerMode = uiState.readerMode,
+                    isOverflowMenuExpanded = uiState.isOverflowMenuExpanded,
+                    sleepTimerMinutes = uiState.sleepTimerMinutes,
+                    isAutoScrollEnabled = uiState.isAutoScrollEnabled,
+                    highlightLevel = uiState.highlightLevel,
+                    isKeepScreenOn = uiState.isKeepScreenOn,
+                    onBackClick = onBackClick,
+                    onModeChange = onModeChange,
+                    onToggleOverflowMenu = onToggleOverflowMenu,
+                    onDismissOverflowMenu = onDismissOverflowMenu,
+                    onCycleSleepTimer = onCycleSleepTimer,
+                    onOpenSleepTimerSheet = onOpenSleepTimerSheet,
+                    onToggleAutoScroll = onToggleAutoScroll,
+                    onHighlightLevelChange = onHighlightLevelChange,
+                    onToggleKeepScreenOn = onToggleKeepScreenOn,
+                    onOpenTocClick = onTocClick,
+                    onOpenAppearanceClick = onOpenAppearanceSheet,
+                    onNavigateToVoiceManagement = onNavigateToVoiceManagement,
+                    onNavigateToSettings = onNavigateToSettings
+                )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -441,6 +452,7 @@ fun ReaderScreen(
                         playbackState = uiState.playbackState,
                         sentences = uiState.sentences,
                         sleepTimerMinutes = uiState.sleepTimerMinutes,
+                        drivingFontSizeSp = uiState.drivingFontSizeSp,
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevSentenceClick = onPrevSentenceClick,
                         onNextSentenceClick = onNextSentenceClick,
@@ -449,6 +461,8 @@ fun ReaderScreen(
                         onSeekToSeconds = onSeekToSeconds,
                         onCycleSpeedClick = onCycleSpeedClick,
                         onOpenSleepTimerSheet = onOpenSleepTimerSheet,
+                        onDecreaseDrivingFontSize = onDecreaseDrivingFontSize,
+                        onIncreaseDrivingFontSize = onIncreaseDrivingFontSize,
                         onExitDrivingMode = { onModeChange(ReaderMode.READ_ALONG) },
                         isLandscape = isLandscape
                     )
@@ -803,6 +817,7 @@ private fun DrivingModeCanvas(
     playbackState: PlaybackState,
     sentences: List<TranscriptSentence>,
     sleepTimerMinutes: Int,
+    drivingFontSizeSp: Int,
     onTogglePlayPause: () -> Unit,
     onPrevSentenceClick: () -> Unit,
     onNextSentenceClick: () -> Unit,
@@ -811,6 +826,8 @@ private fun DrivingModeCanvas(
     onSeekToSeconds: (Int) -> Unit,
     onCycleSpeedClick: () -> Unit,
     onOpenSleepTimerSheet: () -> Unit,
+    onDecreaseDrivingFontSize: () -> Unit,
+    onIncreaseDrivingFontSize: () -> Unit,
     onExitDrivingMode: () -> Unit,
     modifier: Modifier = Modifier,
     isLandscape: Boolean = false
@@ -818,81 +835,86 @@ private fun DrivingModeCanvas(
     val activeParagraphText = sentences.getOrNull(playbackState.activeSentenceIndex)?.text
         ?: playbackState.title
 
-    val sentenceSpans = remember(activeParagraphText) {
-        VietnameseTextHighlighter.getSentenceSpans(activeParagraphText)
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val availableTextWidthDp = if (isLandscape) {
+        (screenWidthDp - 160).coerceAtLeast(320)
+    } else {
+        (screenWidthDp - 80).coerceAtLeast(240)
+    }
+    val approxWordWidthDp = (drivingFontSizeSp * 2.7f).coerceAtLeast(52f)
+    val approxWordsPerLine = (availableTextWidthDp / approxWordWidthDp).coerceIn(2.5f, 12f)
+    val maxWordsPerPhrase = (approxWordsPerLine * 2.6f).toInt().coerceIn(7, 30)
+
+    val phraseSpans = remember(activeParagraphText, maxWordsPerPhrase) {
+        VietnameseTextHighlighter.getDrivingPhraseSpans(
+            text = activeParagraphText,
+            maxWordsPerPhrase = maxWordsPerPhrase
+        )
     }
 
-    val currentSentenceSpan = remember(sentenceSpans, playbackState.activeWordStart) {
-        if (sentenceSpans.size <= 1) {
-            sentenceSpans.firstOrNull()
+    val currentPhraseSpan = remember(phraseSpans, playbackState.activeWordStart) {
+        if (phraseSpans.size <= 1) {
+            phraseSpans.firstOrNull()
         } else if (playbackState.activeWordStart >= 0) {
-            sentenceSpans.find { span ->
+            phraseSpans.find { span ->
                 playbackState.activeWordStart in span.start..span.end
-            } ?: sentenceSpans.find { span ->
+            } ?: phraseSpans.find { span ->
                 playbackState.activeWordStart < span.end
-            } ?: sentenceSpans.lastOrNull()
+            } ?: phraseSpans.lastOrNull()
         } else {
-            sentenceSpans.firstOrNull()
+            phraseSpans.firstOrNull()
         }
     }
 
-    val displaySentenceText = currentSentenceSpan?.text?.ifBlank { activeParagraphText } ?: activeParagraphText
+    val displaySentenceText = currentPhraseSpan?.text?.ifBlank { activeParagraphText } ?: activeParagraphText
+
     val sentenceBadgeText = remember(
         sentences.size,
         playbackState.activeSentenceIndex,
-        sentenceSpans.size,
-        currentSentenceSpan?.index
+        phraseSpans.size,
+        currentPhraseSpan?.index
     ) {
         if (sentences.isEmpty()) {
             null
-        } else if (sentenceSpans.size > 1 && currentSentenceSpan != null) {
-            "${playbackState.activeSentenceIndex + 1} / ${sentences.size} • Câu ${currentSentenceSpan.index + 1}/${sentenceSpans.size}"
+        } else if (phraseSpans.size > 1 && currentPhraseSpan != null) {
+            "${playbackState.activeSentenceIndex + 1}/${sentences.size} • Đoạn ${currentPhraseSpan.index + 1}/${phraseSpans.size}"
         } else {
-            "${playbackState.activeSentenceIndex + 1} / ${sentences.size}"
+            "${playbackState.activeSentenceIndex + 1}/${sentences.size}"
         }
     }
 
     if (isLandscape) {
-        val isCompactLandscape = LocalConfiguration.current.screenWidthDp < 720
-
         Row(
             modifier = modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                .safeDrawingPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Left Pane: Large Focus Sentence Card
+            // Left Pane (~85% width): Giant Subtitle Text Card + Compact Info Bar + Slim Inline Timeline
             Surface(
                 modifier = Modifier
-                    .weight(1.3f)
+                    .weight(1f)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = SurfaceContainerLowest,
-                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f)),
                 shadowElevation = 2.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Header: Driving Badge + Sentence Counter + Chapter Title
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Top 1-line compact header: Chapter + Counter on left, Font Size [A- 36 A+] on right
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DrivingSafetyBadge(compact = true)
-                            if (sentenceBadgeText != null) {
-                                SentenceCounterBadge(badgeText = sentenceBadgeText)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -913,92 +935,65 @@ private fun DrivingModeCanvas(
                             )
                             Text(
                                 text = playbackState.chapterTitle.substringAfter(":", playbackState.chapterTitle).trim(),
-                                style = MaterialTheme.typography.titleMedium.copy(
+                                style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
+                                    fontSize = 12.sp
                                 ),
-                                color = OnSurface,
+                                color = OnSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (sentenceBadgeText != null) {
+                                SentenceCounterBadge(badgeText = sentenceBadgeText)
+                            }
                         }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        DrivingFontSizeControl(
+                            fontSizeSp = drivingFontSizeSp,
+                            onDecrease = onDecreaseDrivingFontSize,
+                            onIncrease = onIncreaseDrivingFontSize,
+                            compact = true
+                        )
                     }
 
-                    // Center: Giant Active Sentence Display
+                    // Center: Giant Active Phrase Display (Fixed User-Selected Font Size, No Auto-Shrink)
                     DrivingSentenceTextDisplay(
                         displaySentenceText = displaySentenceText,
+                        fontSizeSp = drivingFontSizeSp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(vertical = 8.dp)
+                            .padding(vertical = 4.dp)
                     )
 
-                    // Footer: Voice Name
-                    DrivingVoiceTag(voiceName = playbackState.voiceName)
-                }
-            }
-
-            // Right Pane: Timeline, Large Transport Controls & Quick Utility Pills
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Top Row: Remaining time + Exit Driving Mode Button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = playbackState.remainingLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp
-                        ),
-                        color = OnSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    DrivingExitChip(onClick = onExitDrivingMode)
-                }
-
-                // Middle: Timeline + Oversized Driving Controls
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    DrivingTimelineBar(
+                    // Bottom: Slim 1-row Inline Timeline
+                    DrivingInlineTimelineBar(
                         playbackState = playbackState,
                         onSeekToSeconds = onSeekToSeconds
                     )
-
-                    DrivingTransportControls(
-                        isPlaying = playbackState.isPlaying,
-                        skipButtonSize = if (isCompactLandscape) 44.dp else 48.dp,
-                        seekButtonSize = if (isCompactLandscape) 46.dp else 50.dp,
-                        playButtonSize = if (isCompactLandscape) 64.dp else 72.dp,
-                        playIconSize = if (isCompactLandscape) 34.dp else 38.dp,
-                        onPrevSentenceClick = onPrevSentenceClick,
-                        onRewind15Click = onRewind15Click,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onForward15Click = onForward15Click,
-                        onNextSentenceClick = onNextSentenceClick
-                    )
                 }
-
-                // Bottom: Quick Utility Pills (Speed & Sleep Timer)
-                DrivingUtilityPills(
-                    playbackSpeed = playbackState.playbackSpeed,
-                    sleepTimerMinutes = sleepTimerMinutes,
-                    onCycleSpeedClick = onCycleSpeedClick,
-                    onOpenSleepTimerSheet = onOpenSleepTimerSheet
-                )
             }
+
+            // Right Side Rail (~86dp, thumb-friendly Android Auto style)
+            DrivingSideRail(
+                isPlaying = playbackState.isPlaying,
+                playbackSpeed = playbackState.playbackSpeed,
+                sleepTimerMinutes = sleepTimerMinutes,
+                onExitDrivingMode = onExitDrivingMode,
+                onRewind15Click = onRewind15Click,
+                onTogglePlayPause = onTogglePlayPause,
+                onForward15Click = onForward15Click,
+                onPrevChapterClick = onPrevSentenceClick,
+                onNextChapterClick = onNextSentenceClick,
+                onCycleSpeedClick = onCycleSpeedClick,
+                onOpenSleepTimerSheet = onOpenSleepTimerSheet,
+                modifier = Modifier
+                    .width(86.dp)
+                    .fillMaxHeight()
+            )
         }
     } else {
         Column(
@@ -1019,7 +1014,7 @@ private fun DrivingModeCanvas(
                 DrivingExitChip(onClick = onExitDrivingMode)
             }
 
-            // 2. Center Focus Card: Large Active Sentence Display
+            // 2. Center Focus Card: Large Active Phrase Display
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1069,17 +1064,34 @@ private fun DrivingModeCanvas(
                         }
                     }
 
-                    // Giant Active Sentence Text with smooth Sentence Paging (Phuong an 1)
+                    // Giant Active Phrase Text (User-Adjustable Size, No Auto-Shrink)
                     DrivingSentenceTextDisplay(
                         displaySentenceText = displaySentenceText,
+                        fontSizeSp = drivingFontSizeSp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .padding(vertical = 12.dp)
                     )
 
-                    // Voice Tag
-                    DrivingVoiceTag(voiceName = playbackState.voiceName)
+                    // Footer: Voice Tag + Font Size Control
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DrivingVoiceTag(
+                            voiceName = playbackState.voiceName,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        DrivingFontSizeControl(
+                            fontSizeSp = drivingFontSizeSp,
+                            onDecrease = onDecreaseDrivingFontSize,
+                            onIncrease = onIncreaseDrivingFontSize,
+                            compact = false
+                        )
+                    }
                 }
             }
 
@@ -1218,6 +1230,7 @@ private fun SentenceCounterBadge(badgeText: String) {
 @Composable
 private fun DrivingSentenceTextDisplay(
     displaySentenceText: String,
+    fontSizeSp: Int,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -1227,17 +1240,14 @@ private fun DrivingSentenceTextDisplay(
         AnimatedContent(
             targetState = displaySentenceText,
             transitionSpec = {
-                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(120))
             },
             label = "driving_sentence_paging"
         ) { text ->
             val scrollState = rememberScrollState()
-            val textLength = text.length
-            val (fontSize, lineHeight) = when {
-                textLength <= 80 -> 24.sp to 36.sp
-                textLength <= 160 -> 22.sp to 33.sp
-                else -> 20.sp to 30.sp
-            }
+            val clampedSize = fontSizeSp.coerceIn(24, 52)
+            val fontSize = clampedSize.sp
+            val lineHeight = (clampedSize * 1.35f).sp
 
             Box(
                 modifier = Modifier
@@ -1249,7 +1259,7 @@ private fun DrivingSentenceTextDisplay(
                     text = text,
                     style = MaterialTheme.typography.headlineMedium.copy(
                         fontFamily = HeadlineSerifFamily,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = fontSize,
                         lineHeight = lineHeight
                     ),
@@ -1263,10 +1273,307 @@ private fun DrivingSentenceTextDisplay(
 }
 
 @Composable
-private fun DrivingVoiceTag(voiceName: String) {
+private fun DrivingFontSizeControl(
+    fontSizeSp: Int,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    compact: Boolean = false
+) {
+    val canDecrease = fontSizeSp > 24
+    val canIncrease = fontSizeSp < 52
+    val pillHeight = if (compact) 28.dp else 32.dp
+    val btnWidth = if (compact) 30.dp else 34.dp
+
+    Surface(
+        shape = CircleShape,
+        color = SurfaceContainer,
+        border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier.height(pillHeight),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(btnWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .clickable(enabled = canDecrease, onClick = onDecrease),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "A-",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compact) 11.sp else 12.sp
+                    ),
+                    color = if (canDecrease) Primary else OnSurfaceVariant.copy(alpha = 0.35f)
+                )
+            }
+            Text(
+                text = "$fontSizeSp",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (compact) 11.sp else 12.sp
+                ),
+                color = OnSurface,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .width(btnWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .clickable(enabled = canIncrease, onClick = onIncrease),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "A+",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compact) 11.sp else 12.sp
+                    ),
+                    color = if (canIncrease) Primary else OnSurfaceVariant.copy(alpha = 0.35f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrivingInlineTimelineBar(
+    playbackState: PlaybackState,
+    onSeekToSeconds: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val totalSec = playbackState.totalSeconds.coerceAtLeast(1)
+    val currentSec = playbackState.currentSeconds.coerceIn(0, totalSec)
+    val progress = currentSec.toFloat() / totalSec.toFloat()
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = playbackState.currentTime,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = OnSurfaceVariant
+        )
+        Slider(
+            value = progress,
+            onValueChange = { frac ->
+                onSeekToSeconds((frac * totalSec.toFloat()).toInt())
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = Primary,
+                activeTrackColor = Primary,
+                inactiveTrackColor = SurfaceContainerHigh
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(22.dp)
+        )
+        Text(
+            text = playbackState.totalTime,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = OnSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun DrivingSideRail(
+    isPlaying: Boolean,
+    playbackSpeed: Float,
+    sleepTimerMinutes: Int,
+    onExitDrivingMode: () -> Unit,
+    onRewind15Click: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onForward15Click: () -> Unit,
+    onPrevChapterClick: () -> Unit,
+    onNextChapterClick: () -> Unit,
+    onCycleSpeedClick: () -> Unit,
+    onOpenSleepTimerSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceContainerLow,
+        border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f)),
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 8.dp, horizontal = 6.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 1. Compact Exit Driving Mode Pill
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onExitDrivingMode),
+                shape = RoundedCornerShape(12.dp),
+                color = SurfaceContainerHigh
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                        contentDescription = "Về đọc sách",
+                        tint = OnSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Đọc",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        ),
+                        color = OnSurface
+                    )
+                }
+            }
+
+            // 2. Rewind 15s
+            DrivingSeekCircleButton(
+                icon = Icons.Filled.Replay10,
+                contentDescription = "Lùi 15 giây",
+                size = 46.dp,
+                iconSize = 18.dp,
+                onClick = onRewind15Click
+            )
+
+            // 3. Play / Pause Hero Circle
+            Surface(
+                modifier = Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onTogglePlayPause),
+                shape = CircleShape,
+                color = Primary,
+                shadowElevation = 4.dp
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                        tint = OnPrimary,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+
+            // 4. Forward 15s
+            DrivingSeekCircleButton(
+                icon = Icons.Filled.Forward10,
+                contentDescription = "Tua 15 giây",
+                size = 46.dp,
+                iconSize = 18.dp,
+                onClick = onForward15Click
+            )
+
+            // 5. More Options Menu (Prev/Next Chapter, Speed, Sleep Timer)
+            Box {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { moreMenuExpanded = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = SurfaceContainerHigh
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreHoriz,
+                            contentDescription = "Tùy chọn khác",
+                            tint = OnSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { moreMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Chương trước") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.SkipPrevious, contentDescription = null)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            onPrevChapterClick()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Chương tiếp theo") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.SkipNext, contentDescription = null)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            onNextChapterClick()
+                        }
+                    )
+                    val speedStr = "%.2f".format(playbackSpeed).trimEnd('0').trimEnd('.')
+                    DropdownMenuItem(
+                        text = { Text("Tốc độ: ${speedStr}x") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Speed, contentDescription = null)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            onCycleSpeedClick()
+                        }
+                    )
+                    val timerStr = if (sleepTimerMinutes > 0) "${sleepTimerMinutes} phút" else "Đang tắt"
+                    DropdownMenuItem(
+                        text = { Text("Hẹn giờ: $timerStr") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Timer, contentDescription = null)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            onOpenSleepTimerSheet()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrivingVoiceTag(
+    voiceName: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -1282,7 +1589,9 @@ private fun DrivingVoiceTag(voiceName: String) {
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium
             ),
-            color = OnSurfaceVariant
+            color = OnSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

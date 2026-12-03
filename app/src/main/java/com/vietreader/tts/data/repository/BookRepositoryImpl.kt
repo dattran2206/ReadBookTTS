@@ -1422,6 +1422,16 @@ class BookRepositoryImpl : BookRepository {
         }
     }
 
+    override fun updateDrivingFontSize(fontSizeSp: Int) {
+        _appSettings.update { current ->
+            val next = current.copy(
+                drivingFontSizeSp = fontSizeSp.coerceIn(24, 52)
+            )
+            localStorage?.saveAppSettings(next)
+            next
+        }
+    }
+
     override fun setKeepScreenOn(enabled: Boolean) {
         _appSettings.update { current ->
             val next = current.copy(keepScreenOn = enabled)

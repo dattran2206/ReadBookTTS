@@ -1789,6 +1789,24 @@ private fun ReaderTocSheetContent(
             }
         }
     }
+    val initialTargetIndex = remember(chapters, currentChapterNumber) {
+        val idx = chapters.indexOfFirst { it.number == currentChapterNumber }
+        if (idx >= 0) (idx - 2).coerceAtLeast(0) else 0
+    }
+    val tocListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialTargetIndex
+    )
+
+    LaunchedEffect(currentChapterNumber, searchQuery, chapters.size) {
+        if (searchQuery.isBlank()) {
+            val idx = chapters.indexOfFirst { it.number == currentChapterNumber }
+            if (idx >= 0) {
+                tocListState.scrollToItem(index = (idx - 2).coerceAtLeast(0))
+            }
+        } else if (filteredChapters.isNotEmpty()) {
+            tocListState.scrollToItem(0)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1866,6 +1884,7 @@ private fun ReaderTocSheetContent(
         }
 
         LazyColumn(
+            state = tocListState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {

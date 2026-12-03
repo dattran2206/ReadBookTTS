@@ -3,7 +3,9 @@ package com.vietreader.tts.data.repository
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.vietreader.tts.data.cloud.CloudSyncCoordinator
 import com.vietreader.tts.data.cloud.GoogleDriveSyncManager
+import com.vietreader.tts.data.cloud.RestoredBackupData
 import com.vietreader.tts.data.local.WordwaveLocalStorage
 import com.vietreader.tts.data.parser.EpubAndTxtParser
 import com.vietreader.tts.data.parser.VietnameseSentenceTokenizer
@@ -45,8 +47,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -117,6 +117,7 @@ class BookRepositoryImpl : BookRepository {
     private var sherpaController: SherpaOnnxTtsController? = null
     private var backgroundMusicController: BackgroundMusicController? = null
     private var googleDriveSyncManager: GoogleDriveSyncManager? = null
+    private var cloudSyncCoordinator: CloudSyncCoordinator? = null
     private var sentenceDelayJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var readingTimeTrackerJob: Job? = null
@@ -174,7 +175,9 @@ class BookRepositoryImpl : BookRepository {
             val customTracks = storage.loadCustomAmbientTracks()
             val allAmbientTracks = builtInTracks + customTracks
             _ambientTracks.value = allAmbientTracks
-            googleDriveSyncManager = GoogleDriveSyncManager(applicationCtx)
+            val driveManager = GoogleDriveSyncManager(applicationCtx)
+            googleDriveSyncManager = driveManager
+            cloudSyncCoordinator = CloudSyncCoordinator(applicationCtx, driveManager)
 
             var loadedAmbientSettings = storage.loadAmbientMusicSettings()
             if (allAmbientTracks.isNotEmpty() && allAmbientTracks.none { it.id == loadedAmbientSettings.selectedTrackId }) {
@@ -230,7 +233,7 @@ class BookRepositoryImpl : BookRepository {
                             currentSeconds = newSec,
                             progressPercent = newProgress
                         )
-                        updateBookProgress(book.id, newProgress, newSec)
+                        updateBookProgress(book.id, newProgress, newSec, sentenceIndex)
                     }
                 }
             }
@@ -264,21 +267,29 @@ class BookRepositoryImpl : BookRepository {
                 }
             }
 
+            val handleWordRangeCallback: (Int, Int, Int) -> Unit = { sentenceIndex, start, end ->
+                hasNativeWordRange = true
+                wordPacingJob?.cancel()
+                wordPacingJob = null
+                _playbackState.update { current ->
+                    if (current != null &&
+                        current.activeSentenceIndex == sentenceIndex &&
+                        end > start &&
+                        start >= current.activeWordStart
+                    ) {
+                        current.copy(
+                            activeWordStart = start,
+                            activeWordEnd = end
+                        )
+                    } else current
+                }
+            }
+
             tts.onSentenceStart = handleSentenceStartCallback
             tts.onSentenceDone = handleSentenceDoneCallback
             tts.onWordRange = { sentenceIndex, start, end ->
                 if (sentenceIndex >= 0 && !tts.isCurrentUtteranceLengthModified) {
-                    hasNativeWordRange = true
-                    wordPacingJob?.cancel()
-                    wordPacingJob = null
-                    _playbackState.update { current ->
-                        if (current != null && current.activeSentenceIndex == sentenceIndex) {
-                            current.copy(
-                                activeWordStart = start,
-                                activeWordEnd = end
-                            )
-                        } else current
-                    }
+                    handleWordRangeCallback(sentenceIndex, start, end)
                 }
             }
             tts.onError = handleErrorCallback
@@ -287,17 +298,7 @@ class BookRepositoryImpl : BookRepository {
             sherpa.onSentenceDone = handleSentenceDoneCallback
             sherpa.onWordRange = { sentenceIndex, start, end ->
                 if (sentenceIndex >= 0) {
-                    hasNativeWordRange = true
-                    wordPacingJob?.cancel()
-                    wordPacingJob = null
-                    _playbackState.update { current ->
-                        if (current != null && current.activeSentenceIndex == sentenceIndex) {
-                            current.copy(
-                                activeWordStart = start,
-                                activeWordEnd = end
-                            )
-                        } else current
-                    }
+                    handleWordRangeCallback(sentenceIndex, start, end)
                 }
             }
             sherpa.onError = handleErrorCallback
@@ -400,7 +401,9 @@ class BookRepositoryImpl : BookRepository {
         val chapterShort = selected.currentChapterShortLabel.ifBlank {
             selected.currentChapterTitle.substringBefore(":").trim()
         }
-        val initialIndex = if (selected.sentences.size > 1 && selected.progressPercent > 0) {
+        val initialIndex = if (selected.sentences.isNotEmpty() && selected.currentSentenceIndex > 0) {
+            selected.currentSentenceIndex.coerceIn(0, selected.sentences.lastIndex)
+        } else if (selected.sentences.size > 1 && selected.progressPercent > 0) {
             ((selected.progressPercent / 100f) * selected.sentences.lastIndex).roundToInt()
                 .coerceIn(0, selected.sentences.lastIndex)
         } else {
@@ -449,13 +452,16 @@ class BookRepositoryImpl : BookRepository {
 
         val targetTitle = targetChapter.fullDisplayTitle
         val targetShort = "Chương ${targetChapter.number}"
-        val targetProgress = if (targetChapter.status == ChapterStatus.PLAYING && selectedBook.currentChapterNumber == chapterNumber) {
-            targetChapter.progressPercent
+        val isSameChapter = selectedBook.currentChapterNumber == chapterNumber
+        val targetProgress = if (isSameChapter) {
+            selectedBook.currentChapterProgressPercent.takeIf { it > 0 } ?: targetChapter.progressPercent
         } else {
             0
         }
+        val targetSavedSentenceIdx = if (isSameChapter) selectedBook.currentSentenceIndex.coerceAtLeast(0) else 0
+        val targetSavedPosSec = if (isSameChapter) selectedBook.currentPositionSeconds.coerceAtLeast(0) else 0
 
-        val isDifferentChapter = selectedBook.currentChapterNumber != chapterNumber
+        val isDifferentChapter = !isSameChapter
         val cachedChapter = if (!selectedBook.epubFilePath.isNullOrBlank() && targetChapter.entryHref.isNotBlank()) {
             EpubAndTxtParser.getCachedSentences(selectedBook.epubFilePath, targetChapter.entryHref)
         } else null
@@ -468,9 +474,16 @@ class BookRepositoryImpl : BookRepository {
             selectedBook.sentences
         }
         val initialDurationSec = cachedChapter?.second ?: selectedBook.totalDurationSeconds
-        val initialSentenceIndex = if (targetProgress > 0 && initialSentences.size > 1) {
+        val initialSentenceIndex = if (initialSentences.isNotEmpty() && targetSavedSentenceIdx > 0) {
+            targetSavedSentenceIdx.coerceIn(0, initialSentences.lastIndex)
+        } else if (targetProgress > 0 && initialSentences.size > 1) {
             ((targetProgress / 100f) * initialSentences.lastIndex).roundToInt()
                 .coerceIn(0, initialSentences.lastIndex)
+        } else {
+            0
+        }
+        val initialSec = if (isSameChapter && targetSavedPosSec > 0) {
+            targetSavedPosSec.coerceIn(0, initialDurationSec.coerceAtLeast(1))
         } else {
             0
         }
@@ -484,9 +497,9 @@ class BookRepositoryImpl : BookRepository {
             chapterTitle = targetTitle,
             chapterShortLabel = targetShort,
             progressPercent = targetProgress,
-            currentTime = "00:00",
+            currentTime = formatSeconds(initialSec),
             totalTime = targetChapter.durationLabel.ifBlank { "10:00" },
-            currentSeconds = 0,
+            currentSeconds = initialSec,
             totalSeconds = initialDurationSec,
             remainingLabel = "Còn ${targetChapter.durationLabel.ifBlank { "10:00" }}",
             voiceName = selectedBook.voiceName,
@@ -531,6 +544,8 @@ class BookRepositoryImpl : BookRepository {
                         currentChapterTitle = targetTitle,
                         currentChapterShortLabel = targetShort,
                         currentChapterNumber = chapterNumber,
+                        currentSentenceIndex = if (isSameChapter) targetSavedSentenceIdx else 0,
+                        currentChapterProgressPercent = targetProgress,
                         progressPercent = initialOverallProgress,
                         totalDurationSeconds = initialDurationSec,
                         sentences = initialSentences,
@@ -583,7 +598,28 @@ class BookRepositoryImpl : BookRepository {
             val durationFormatted = formatSeconds(chapterDurationSec)
             val newChapterFullTitle = targetChapter.fullDisplayTitle
             val newChapterShort = "Chương ${targetChapter.number}"
-            val newProgress = targetProgress
+            val initialIndex = if (chapterSentences.isNotEmpty() && targetSavedSentenceIdx > 0) {
+                targetSavedSentenceIdx.coerceIn(0, chapterSentences.lastIndex)
+            } else if (targetProgress > 0 && chapterSentences.size > 1) {
+                ((targetProgress / 100f) * chapterSentences.lastIndex).roundToInt()
+                    .coerceIn(0, chapterSentences.lastIndex)
+            } else {
+                0
+            }
+            val activeSentence = chapterSentences.getOrNull(initialIndex)
+            val currentSec = if (isSameChapter && initialIndex > 0) {
+                (activeSentence?.timestampSeconds ?: targetSavedPosSec).coerceIn(0, chapterDurationSec.coerceAtLeast(1))
+            } else if (isSameChapter && targetSavedPosSec > 0) {
+                targetSavedPosSec.coerceIn(0, chapterDurationSec.coerceAtLeast(1))
+            } else {
+                0
+            }
+            val resolvedChapterProgress = when {
+                targetProgress > 0 -> targetProgress
+                initialIndex > 0 && chapterSentences.size > 1 ->
+                    ((initialIndex.toFloat() / chapterSentences.lastIndex) * 100f).roundToInt().coerceIn(0, 100)
+                else -> 0
+            }
             val newRemaining = "Còn $durationFormatted"
 
             if (chapterLoadGenCounter.get() != currentGen) {
@@ -603,7 +639,7 @@ class BookRepositoryImpl : BookRepository {
                                 ch.number == chapterNumber -> ch.copy(
                                     durationLabel = durationFormatted,
                                     status = ChapterStatus.PLAYING,
-                                    progressPercent = newProgress,
+                                    progressPercent = resolvedChapterProgress,
                                     remainingLabel = newRemaining
                                 )
                                 else -> ch.copy(
@@ -617,16 +653,18 @@ class BookRepositoryImpl : BookRepository {
                         val overallProgress = calculateOverallBookProgress(
                             currentChapterNumber = chapterNumber,
                             totalChapters = totalChaps,
-                            currentChapterProgressPercent = newProgress
+                            currentChapterProgressPercent = resolvedChapterProgress
                         )
                         book.copy(
                             currentChapterTitle = newChapterFullTitle,
                             currentChapterShortLabel = newChapterShort,
                             currentChapterNumber = chapterNumber,
+                            currentSentenceIndex = initialIndex,
+                            currentChapterProgressPercent = resolvedChapterProgress,
                             progressPercent = overallProgress,
                             remainingTimeLabel = newRemaining,
                             totalDurationSeconds = chapterDurationSec,
-                            currentPositionSeconds = 0,
+                            currentPositionSeconds = currentSec,
                             lastReadEpochMillis = System.currentTimeMillis(),
                             sentences = chapterSentences,
                             chapters = updatedChapters
@@ -637,14 +675,6 @@ class BookRepositoryImpl : BookRepository {
                 }
             }
 
-            val initialIndex = if (newProgress > 0 && chapterSentences.size > 1) {
-                ((newProgress / 100f) * chapterSentences.lastIndex).roundToInt()
-                    .coerceIn(0, chapterSentences.lastIndex)
-            } else {
-                0
-            }
-            val activeSentence = chapterSentences.getOrNull(initialIndex)
-            val currentSec = if (newProgress > 0) (activeSentence?.timestampSeconds ?: 0) else 0
             val isBookmarked = selectedBook.bookmarks.any {
                 it.chapterNumber == chapterNumber && it.sentenceIndex == initialIndex
             }
@@ -656,7 +686,7 @@ class BookRepositoryImpl : BookRepository {
             _playbackState.update { current ->
                 if (chapterLoadGenCounter.get() != currentGen) return@update current
                 current?.copy(
-                    progressPercent = newProgress,
+                    progressPercent = resolvedChapterProgress,
                     currentTime = formatSeconds(currentSec),
                     totalTime = durationFormatted,
                     currentSeconds = currentSec,
@@ -719,7 +749,7 @@ class BookRepositoryImpl : BookRepository {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         stopPlaybackTicker()
-        _playbackState.update { it?.copy(isPlaying = false, activeWordStart = -1, activeWordEnd = -1) }
+        _playbackState.update { it?.copy(isPlaying = false) }
         ttsController?.stop()
         sherpaController?.stop()
         syncBackgroundMusicPlayback()
@@ -786,7 +816,7 @@ class BookRepositoryImpl : BookRepository {
             activeWordStart = -1,
             activeWordEnd = -1
         )
-        updateBookProgress(book.id, newProgress, newSeconds)
+        updateBookProgress(book.id, newProgress, newSeconds, sentenceIndex)
 
         if (shouldTriggerSpeak && current.isPlaying) {
             playCurrentSentence()
@@ -874,7 +904,6 @@ class BookRepositoryImpl : BookRepository {
     private suspend fun handleSentenceCompleted(sentenceIndex: Int) {
         wordPacingJob?.cancel()
         wordPacingJob = null
-        _playbackState.update { it?.copy(activeWordStart = -1, activeWordEnd = -1) }
 
         val current = _playbackState.value ?: return
         if (!current.isPlaying) return
@@ -991,7 +1020,7 @@ class BookRepositoryImpl : BookRepository {
             activeSentenceIndex = matchingSentenceIdx,
             isBookmarked = isBookmarked
         )
-        updateBookProgress(current.bookId, progress, clampedSeconds)
+        updateBookProgress(current.bookId, progress, clampedSeconds, matchingSentenceIdx)
         sherpaController?.clearPrefetchCache()
 
         if (wasPlaying) {
@@ -1700,7 +1729,13 @@ class BookRepositoryImpl : BookRepository {
         return overall.roundToInt().coerceIn(0, 100)
     }
 
-    private fun updateBookProgress(bookId: String, progressPercent: Int, currentSeconds: Int) {
+    private fun updateBookProgress(
+        bookId: String,
+        progressPercent: Int,
+        currentSeconds: Int,
+        sentenceIndex: Int? = null
+    ) {
+        val clampedChapProgress = progressPercent.coerceIn(0, 100)
         _books.update { list ->
             list.map { book ->
                 if (book.id == bookId) {
@@ -1708,7 +1743,7 @@ class BookRepositoryImpl : BookRepository {
                         if (ch.number == book.currentChapterNumber) {
                             ch.copy(
                                 status = ChapterStatus.PLAYING,
-                                progressPercent = progressPercent
+                                progressPercent = clampedChapProgress
                             )
                         } else {
                             ch
@@ -1718,10 +1753,12 @@ class BookRepositoryImpl : BookRepository {
                     val overallProgress = calculateOverallBookProgress(
                         currentChapterNumber = book.currentChapterNumber,
                         totalChapters = totalChaps,
-                        currentChapterProgressPercent = progressPercent
+                        currentChapterProgressPercent = clampedChapProgress
                     )
                     book.copy(
                         progressPercent = overallProgress,
+                        currentChapterProgressPercent = clampedChapProgress,
+                        currentSentenceIndex = sentenceIndex?.coerceAtLeast(0) ?: book.currentSentenceIndex,
                         currentPositionSeconds = currentSeconds,
                         lastReadEpochMillis = System.currentTimeMillis(),
                         chapters = updatedChapters
@@ -2075,310 +2112,212 @@ class BookRepositoryImpl : BookRepository {
         return Triple(booksCount, bookmarksCount, rulesCount)
     }
 
-    override fun exportBackupJson(): String {
-        val root = JSONObject()
-        root.put("appName", "Wordwave")
-        root.put("version", 1)
-        val now = System.currentTimeMillis()
-        root.put("backupTimestamp", now)
-        val settings = _appSettings.value
-        root.put("backupAccountEmail", settings.backupAccountEmail)
-
-        // 1. Settings
-        val settingsObj = JSONObject().apply {
-            put("userName", settings.userName)
-            put("userRoleBadge", settings.userRoleBadge)
-            put("themeMode", settings.themeMode.name)
-            put("fontSizePx", settings.fontSizePx)
-            put("autoScrollEnabled", settings.autoScrollEnabled)
-            put("stopAtEndOfChapter", settings.stopAtEndOfChapter)
-            put("defaultSpeed", settings.defaultSpeed.toDouble())
-            put("reminderEnabled", settings.reminderEnabled)
-            put("reminderHour", settings.reminderHour)
-            put("reminderMinute", settings.reminderMinute)
-            val daysArr = JSONArray()
-            settings.reminderDays.forEach { daysArr.put(it) }
-            put("reminderDays", daysArr)
-            put("defaultSleepTimerMinutes", settings.defaultSleepTimerMinutes)
-            put("highlightLevel", settings.highlightLevel.name)
-            put("backupAccountEmail", settings.backupAccountEmail)
+    private fun buildBooksSnapshotForBackup(): List<Book> {
+        val currentPb = _playbackState.value
+        val booksSnapshot = _books.value
+        if (currentPb == null || currentPb.bookId.isBlank()) {
+            return booksSnapshot
         }
-        root.put("appSettings", settingsObj)
-
-        // 2. Voice Tuning
-        val tuning = _voiceTuningSettings.value
-        val tuningObj = JSONObject().apply {
-            put("speed", tuning.speed.toDouble())
-            put("pitch", tuning.pitch)
-            put("sentencePauseSeconds", tuning.sentencePauseSeconds.toDouble())
-            put("defaultVoiceId", localStorage?.loadDefaultVoiceId().orEmpty())
-        }
-        root.put("voiceTuning", tuningObj)
-
-        // 3. Pronunciation Rules
-        val rulesArray = JSONArray()
-        for (r in _pronunciationRules.value) {
-            rulesArray.put(JSONObject().apply {
-                put("id", r.id)
-                put("originalWord", r.originalWord)
-                put("spokenReplacement", r.spokenReplacement)
-            })
-        }
-        root.put("pronunciationRules", rulesArray)
-
-        // 4. Ambient Settings
-        val ambient = _ambientMusicSettings.value
-        val ambientObj = JSONObject().apply {
-            put("isEnabledWhenReading", ambient.isEnabledWhenReading)
-            put("selectedTrackId", ambient.selectedTrackId)
-            put("volumePercent", ambient.volumePercent)
-        }
-        root.put("ambientSettings", ambientObj)
-
-        // 5. Books state & progress & bookmarks
-        val booksArray = JSONArray()
-        for (b in _books.value) {
-            val bObj = JSONObject().apply {
-                put("id", b.id)
-                put("title", b.title)
-                put("author", b.author)
-                put("epubFilePath", b.epubFilePath.orEmpty())
-                put("coverImagePath", b.coverImagePath.orEmpty())
-                put("currentChapterNumber", b.currentChapterNumber)
-                put("currentChapterTitle", b.currentChapterTitle)
-                put("currentChapterShortLabel", b.currentChapterShortLabel)
-                put("progressPercent", b.progressPercent)
-                put("currentPositionSeconds", b.currentPositionSeconds)
-                put("remainingTimeLabel", b.remainingTimeLabel)
-                put("voiceName", b.voiceName)
-                put("isCompleted", b.isCompleted)
-                put("isNew", b.isNew)
-                put("lastReadEpochMillis", b.lastReadEpochMillis)
-                put("categoryBadge", b.categoryBadge)
-                put("genreLabel", b.genreLabel)
-                put("totalDurationFormatted", b.totalDurationFormatted)
-                put("totalChaptersCount", b.totalChaptersCount)
-                put("synopsis", b.synopsis)
-                put("format", b.format.name)
-                put("gradStart", b.coverGradient.startColorHex)
-                put("gradCenter", b.coverGradient.centerColorHex)
-                put("gradEnd", b.coverGradient.endColorHex)
-
-                val bmArray = JSONArray()
-                for (bm in b.bookmarks) {
-                    bmArray.put(JSONObject().apply {
-                        put("id", bm.id)
-                        put("chapterTitle", bm.chapterTitle)
-                        put("quoteText", bm.quoteText)
-                        put("timestampLabel", bm.timestampLabel)
-                        put("chapterNumber", bm.chapterNumber)
-                        put("sentenceIndex", bm.sentenceIndex)
-                    })
-                }
-                put("bookmarks", bmArray)
+        return booksSnapshot.map { book ->
+            if (book.id == currentPb.bookId) {
+                val chapProgress = currentPb.progressPercent.coerceIn(0, 100)
+                val totalChaps = book.totalChaptersCount.coerceAtLeast(book.chapters.size).coerceAtLeast(1)
+                val overallProgress = calculateOverallBookProgress(
+                    currentChapterNumber = book.currentChapterNumber,
+                    totalChapters = totalChaps,
+                    currentChapterProgressPercent = chapProgress
+                )
+                book.copy(
+                    currentSentenceIndex = currentPb.activeSentenceIndex.coerceAtLeast(0),
+                    currentChapterProgressPercent = chapProgress,
+                    currentPositionSeconds = currentPb.currentSeconds.coerceAtLeast(0),
+                    progressPercent = overallProgress
+                )
+            } else {
+                book
             }
-            booksArray.put(bObj)
         }
-        root.put("books", booksArray)
+    }
 
-        // Update last backup timestamp
+    override fun exportBackupJson(): String {
+        val now = System.currentTimeMillis()
+        val settings = _appSettings.value
+        val coordinator = cloudSyncCoordinator
+        val json = if (coordinator != null) {
+            coordinator.buildBackupJson(
+                settings = settings,
+                readingStats = localStorage?.loadReadingStatsSnapshot(),
+                voiceTuning = _voiceTuningSettings.value,
+                defaultVoiceId = localStorage?.loadDefaultVoiceId().orEmpty(),
+                pronunciationRules = _pronunciationRules.value,
+                ambientSettings = _ambientMusicSettings.value,
+                books = buildBooksSnapshotForBackup(),
+                backupTimestamp = now
+            )
+        } else {
+            "{}"
+        }
+
         val updatedSettings = settings.copy(lastBackupTimestamp = now)
         _appSettings.value = updatedSettings
         localStorage?.saveAppSettings(updatedSettings)
-
-        return root.toString(2)
+        return json
     }
 
     override fun restoreBackupFromJson(jsonString: String): Result<String> {
-        return runCatching {
-            val root = JSONObject(jsonString)
-            val appName = root.optString("appName")
-            if (appName != "Wordwave" && !root.has("books") && !root.has("appSettings")) {
-                throw IllegalArgumentException("Tệp tin không đúng định dạng sao lưu của Wordwave")
-            }
-
-            var restoredBooksCount = 0
-            var restoredRulesCount = 0
-
-            // 1. Restore AppSettings
-            root.optJSONObject("appSettings")?.let { sObj ->
-                val themeName = sObj.optString("themeMode", ReadingThemeMode.IVORY.name)
-                val theme = runCatching { ReadingThemeMode.valueOf(themeName) }.getOrDefault(ReadingThemeMode.IVORY)
-                val highlightName = sObj.optString("highlightLevel", HighlightLevel.SENTENCE.name)
-                val highlight = runCatching { HighlightLevel.valueOf(highlightName) }.getOrDefault(HighlightLevel.SENTENCE)
-                val reminderDaysArray = sObj.optJSONArray("reminderDays")
-                val daysSet = if (reminderDaysArray != null && reminderDaysArray.length() > 0) {
-                    (0 until reminderDaysArray.length()).map { reminderDaysArray.getInt(it) }.toSet()
-                } else {
-                    setOf(1, 2, 3, 4, 5, 6, 7)
-                }
-                val email = sObj.optString("backupAccountEmail", root.optString("backupAccountEmail", ""))
-
-                val updated = _appSettings.value.copy(
-                    userName = sObj.optString("userName", _appSettings.value.userName),
-                    userRoleBadge = sObj.optString("userRoleBadge", _appSettings.value.userRoleBadge),
-                    themeMode = theme,
-                    fontSizePx = sObj.optInt("fontSizePx", 17),
-                    autoScrollEnabled = sObj.optBoolean("autoScrollEnabled", true),
-                    stopAtEndOfChapter = sObj.optBoolean("stopAtEndOfChapter", false),
-                    defaultSpeed = sObj.optDouble("defaultSpeed", 1.15).toFloat(),
-                    reminderEnabled = sObj.optBoolean("reminderEnabled", true),
-                    reminderHour = sObj.optInt("reminderHour", 21),
-                    reminderMinute = sObj.optInt("reminderMinute", 0),
-                    reminderDays = daysSet,
-                    defaultSleepTimerMinutes = sObj.optInt("defaultSleepTimerMinutes", 30),
-                    highlightLevel = highlight,
-                    backupAccountEmail = email.ifBlank { _appSettings.value.backupAccountEmail }
-                )
-                _appSettings.value = updated
-                localStorage?.saveAppSettings(updated)
-
-                appContext?.let { ctx ->
-                    ReadingReminderScheduler.scheduleReminder(
-                        context = ctx,
-                        enabled = updated.reminderEnabled,
-                        hour = updated.reminderHour,
-                        minute = updated.reminderMinute,
-                        days = updated.reminderDays
-                    )
-                }
-            }
-
-            // 2. Restore Voice Tuning
-            root.optJSONObject("voiceTuning")?.let { tObj ->
-                val tuning = VoiceTuningSettings(
-                    speed = tObj.optDouble("speed", 1.15).toFloat(),
-                    pitch = tObj.optInt("pitch", 0),
-                    sentencePauseSeconds = tObj.optDouble("sentencePauseSeconds", 0.4).toFloat()
-                )
-                _voiceTuningSettings.value = tuning
-                localStorage?.saveVoiceTuningSettings(tuning)
-                val defVoiceId = tObj.optString("defaultVoiceId")
-                if (defVoiceId.isNotBlank()) {
-                    localStorage?.saveDefaultVoiceId(defVoiceId)
-                }
-            }
-
-            // 3. Restore Pronunciation Rules
-            root.optJSONArray("pronunciationRules")?.let { rArray ->
-                val list = mutableListOf<PronunciationRule>()
-                for (i in 0 until rArray.length()) {
-                    val rObj = rArray.getJSONObject(i)
-                    val orig = rObj.optString("originalWord").trim()
-                    val repl = rObj.optString("spokenReplacement").trim()
-                    if (orig.isNotBlank() && repl.isNotBlank()) {
-                        list.add(
-                            PronunciationRule(
-                                id = rObj.optString("id", "rule_$i"),
-                                originalWord = orig,
-                                spokenReplacement = repl
-                            )
-                        )
-                    }
-                }
-                if (list.isNotEmpty()) {
-                    _pronunciationRules.value = list
-                    localStorage?.savePronunciationRules(list)
-                    ttsController?.setPronunciationRules(list)
-                    restoredRulesCount = list.size
-                }
-            }
-
-            // 4. Restore Ambient Settings
-            root.optJSONObject("ambientSettings")?.let { aObj ->
-                val ambient = AmbientMusicSettings(
-                    isEnabledWhenReading = aObj.optBoolean("isEnabledWhenReading", false),
-                    selectedTrackId = aObj.optString("selectedTrackId", "builtin_piano"),
-                    volumePercent = aObj.optInt("volumePercent", 25)
-                )
-                _ambientMusicSettings.value = ambient
-                localStorage?.saveAmbientMusicSettings(ambient)
-                syncBackgroundMusicPlayback()
-            }
-
-            // 5. Restore Books progress & bookmarks
-            root.optJSONArray("books")?.let { bArray ->
-                val currentBooks = _books.value.toMutableList()
-                var booksModified = false
-                for (i in 0 until bArray.length()) {
-                    val bObj = bArray.getJSONObject(i)
-                    val bookId = bObj.optString("id")
-                    if (bookId.isBlank()) continue
-
-                    val bmArray = bObj.optJSONArray("bookmarks")
-                    val restoredBookmarks = mutableListOf<BookBookmark>()
-                    if (bmArray != null) {
-                        for (j in 0 until bmArray.length()) {
-                            val bmObj = bmArray.getJSONObject(j)
-                            restoredBookmarks.add(
-                                BookBookmark(
-                                    id = bmObj.optString("id", "bm_$j"),
-                                    chapterTitle = bmObj.optString("chapterTitle", "Chương 1"),
-                                    quoteText = bmObj.optString("quoteText", ""),
-                                    timestampLabel = bmObj.optString("timestampLabel", "00:00"),
-                                    chapterNumber = bmObj.optInt("chapterNumber", 1),
-                                    sentenceIndex = bmObj.optInt("sentenceIndex", 0)
-                                )
-                            )
-                        }
-                    }
-
-                    val existingIdx = currentBooks.indexOfFirst { it.id == bookId }
-                    if (existingIdx >= 0) {
-                        val book = currentBooks[existingIdx]
-                        currentBooks[existingIdx] = book.copy(
-                            currentChapterNumber = bObj.optInt("currentChapterNumber", book.currentChapterNumber),
-                            currentChapterTitle = bObj.optString("currentChapterTitle", book.currentChapterTitle),
-                            currentPositionSeconds = bObj.optInt("currentPositionSeconds", book.currentPositionSeconds),
-                            progressPercent = bObj.optInt("progressPercent", book.progressPercent),
-                            bookmarks = if (restoredBookmarks.isNotEmpty()) restoredBookmarks else book.bookmarks
-                        )
-                        booksModified = true
-                        restoredBooksCount++
-                    }
-                }
-                if (booksModified) {
-                    _books.value = currentBooks
-                    localStorage?.saveBooks(currentBooks)
-                }
-            }
-
-            "Khôi phục thành công! Đã đồng bộ $restoredBooksCount sách, $restoredRulesCount từ điển và toàn bộ cài đặt."
+        val coordinator = cloudSyncCoordinator
+            ?: return Result.failure(IllegalStateException("Dịch vụ đồng bộ chưa sẵn sàng"))
+        return coordinator.restoreFromLocalJson(
+            jsonString = jsonString,
+            currentSettings = _appSettings.value,
+            currentBooks = _books.value
+        ).map { payload ->
+            applyRestoredPayloadState(payload)
+            persistBooksAsync()
+            buildRestoreSuccessMessage(payload)
         }
+    }
+
+    private fun applyRestoredPayloadState(payload: RestoredBackupData) {
+        _appSettings.value = payload.updatedSettings
+        localStorage?.saveAppSettings(payload.updatedSettings)
+
+        appContext?.let { ctx ->
+            ReadingReminderScheduler.scheduleReminder(
+                context = ctx,
+                enabled = payload.updatedSettings.reminderEnabled,
+                hour = payload.updatedSettings.reminderHour,
+                minute = payload.updatedSettings.reminderMinute,
+                days = payload.updatedSettings.reminderDays
+            )
+        }
+
+        payload.readingStats?.let { stats ->
+            localStorage?.saveReadingStatsSnapshot(stats)
+        }
+
+        payload.voiceTuning?.let { tuning ->
+            _voiceTuningSettings.value = tuning
+            localStorage?.saveVoiceTuningSettings(tuning)
+        }
+
+        payload.defaultVoiceId?.takeIf { it.isNotBlank() }?.let { defVoiceId ->
+            localStorage?.saveDefaultVoiceId(defVoiceId)
+            if (_voiceItems.value.any { it.id == defVoiceId }) {
+                setDefaultVoice(defVoiceId)
+            }
+        }
+
+        payload.pronunciationRules?.let { rules ->
+            _pronunciationRules.value = rules
+            localStorage?.savePronunciationRules(rules)
+            ttsController?.setPronunciationRules(rules)
+        }
+
+        payload.ambientSettings?.let { ambient ->
+            _ambientMusicSettings.value = ambient
+            localStorage?.saveAmbientMusicSettings(ambient)
+            syncBackgroundMusicPlayback()
+        }
+
+        _books.value = payload.updatedBooks
+        refreshStats(payload.updatedBooks.size)
+        _appSettings.update { cur ->
+            cur.copy(dictionaryWordCount = _pronunciationRules.value.size)
+        }
+
+        val currentPlayback = _playbackState.value
+        if (currentPlayback == null && payload.updatedBooks.isNotEmpty()) {
+            val target = payload.updatedBooks.maxByOrNull { it.lastReadEpochMillis }
+                ?: payload.updatedBooks.first()
+            _selectedBookIdForDetail.value = target.id
+            localStorage?.saveLastSelectedBookId(target.id)
+            selectBookForPlayback(target.id)
+        } else if (currentPlayback != null && !currentPlayback.isPlaying) {
+            val matched = payload.updatedBooks.find { it.id == currentPlayback.bookId }
+            if (matched != null) {
+                selectChapterForPlayback(matched.id, matched.currentChapterNumber)
+            }
+        }
+    }
+
+    private suspend fun applyRestoredPayload(payload: RestoredBackupData) {
+        applyRestoredPayloadState(payload)
+        persistMutex.withLock {
+            localStorage?.saveBooks(payload.updatedBooks)
+        }
+    }
+
+    private fun buildRestoreSuccessMessage(payload: RestoredBackupData): String {
+        val base = buildString {
+            append("Khôi phục thành công! Đã đồng bộ ")
+            append("${payload.restoredBooksCount} sách")
+            if (payload.downloadedBooksCount > 0) {
+                append(" (tải mới ${payload.downloadedBooksCount} sách)")
+            }
+            append(", ${payload.restoredRulesCount} từ điển và toàn bộ cài đặt.")
+            if (payload.missingBookFilesCount > 0) {
+                append(" (${payload.missingBookFilesCount} sách từ bản sao lưu cũ chưa có tệp đính kèm).")
+            }
+        }
+        return base
     }
 
     override fun getGoogleDriveSyncManager(): GoogleDriveSyncManager? = googleDriveSyncManager
 
-    override suspend fun syncBackupToGoogleDrive(): Result<String> {
-        val manager = googleDriveSyncManager
+    override suspend fun syncBackupToGoogleDrive(onProgress: (String) -> Unit): Result<String> {
+        val coordinator = cloudSyncCoordinator
             ?: return Result.failure(IllegalStateException("Dịch vụ Google Drive chưa sẵn sàng"))
-        val backupJson = exportBackupJson()
-        val uploadResult = manager.uploadBackupToDrive(backupJson)
-        return uploadResult.map {
-            val now = System.currentTimeMillis()
-            val accountEmail = manager.getSignedInAccount()?.email.orEmpty()
+
+        val result = coordinator.backupToCloud(
+            settings = _appSettings.value,
+            readingStats = localStorage?.loadReadingStatsSnapshot(),
+            voiceTuning = _voiceTuningSettings.value,
+            defaultVoiceId = localStorage?.loadDefaultVoiceId().orEmpty(),
+            pronunciationRules = _pronunciationRules.value,
+            ambientSettings = _ambientMusicSettings.value,
+            books = buildBooksSnapshotForBackup(),
+            onProgress = onProgress
+        )
+
+        return result.map { outcome ->
             _appSettings.update { cur ->
                 val next = cur.copy(
-                    lastBackupTimestamp = now,
-                    backupAccountEmail = accountEmail.ifBlank { cur.backupAccountEmail }
+                    lastBackupTimestamp = outcome.timestamp,
+                    backupAccountEmail = outcome.accountEmail.ifBlank { cur.backupAccountEmail }
                 )
                 localStorage?.saveAppSettings(next)
                 next
             }
-            "Đã sao lưu thành công lên Google Drive lúc %02d:%02d".format(
+            val timeStr = "%02d:%02d".format(
                 java.time.LocalTime.now().hour,
                 java.time.LocalTime.now().minute
             )
+            buildString {
+                append("Đã sao lưu ${outcome.totalBooks} sách lên Google Drive lúc $timeStr")
+                if (outcome.uploadedBookFiles > 0) {
+                    append(" (đã tải lên ${outcome.uploadedBookFiles} tệp sách)")
+                }
+                if (outcome.skippedLargeBooks > 0) {
+                    append(". ${outcome.skippedLargeBooks} tệp >80MB chỉ lưu tiến độ.")
+                }
+            }
         }
     }
 
-    override suspend fun restoreBackupFromGoogleDrive(): Result<String> {
-        val manager = googleDriveSyncManager
+    override suspend fun restoreBackupFromGoogleDrive(onProgress: (String) -> Unit): Result<String> {
+        val coordinator = cloudSyncCoordinator
             ?: return Result.failure(IllegalStateException("Dịch vụ Google Drive chưa sẵn sàng"))
-        val downloadResult = manager.downloadBackupFromDrive()
-        return downloadResult.fold(
-            onSuccess = { json ->
-                restoreBackupFromJson(json)
+
+        val restoreResult = coordinator.restoreFromCloud(
+            currentSettings = _appSettings.value,
+            currentBooks = _books.value,
+            onProgress = onProgress
+        )
+        return restoreResult.fold(
+            onSuccess = { payload ->
+                applyRestoredPayload(payload)
+                Result.success(buildRestoreSuccessMessage(payload))
             },
             onFailure = { err ->
                 Result.failure(err)

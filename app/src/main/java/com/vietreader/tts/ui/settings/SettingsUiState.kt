@@ -12,5 +12,8 @@ data class SettingsUiState(
     val pronunciationRules: List<PronunciationRule> = emptyList(),
     val offlineStorageSummary: String = "Đã dùng 100 MB / Còn trống 1.9 GB",
     val activeSheet: SettingsSheetType = SettingsSheetType.NONE,
-    val playbackState: PlaybackState? = null
+    val playbackState: PlaybackState? = null,
+    val booksCount: Int = 0,
+    val bookmarksCount: Int = 0,
+    val rulesCount: Int = 0
 )

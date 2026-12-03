@@ -116,7 +116,9 @@ data class Book(
     val bookmarks: List<BookBookmark> = emptyList(),
     val epubFilePath: String? = null,
     val coverImagePath: String? = null,
-    val currentChapterNumber: Int = 1
+    val currentChapterNumber: Int = 1,
+    val currentSentenceIndex: Int = 0,
+    val currentChapterProgressPercent: Int = 0
 ) {
     companion object {
         val EMPTY = Book(

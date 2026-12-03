@@ -1,6 +1,7 @@
 package com.vietreader.tts.data.local
 
 import android.content.Context
+import android.util.Log
 import com.vietreader.tts.data.parser.EpubAndTxtParser
 import com.vietreader.tts.data.tts.AiVoiceModelManager
 import com.vietreader.tts.domain.model.AmbientIconType
@@ -34,8 +35,15 @@ class WordwaveLocalStorage(private val context: Context) {
     private val stateFile = File(context.filesDir, "wordwave_library_state.json")
 
     companion object {
+        private const val TAG = "WordwaveLocalStorage"
         private val REMOVED_SAMPLE_IDS = setOf("demen", "sodo", "kieu", "tatden", "vangbong")
     }
+
+    data class ReadingStatsSnapshot(
+        val totalReadingSeconds: Long,
+        val currentStreakDays: Int,
+        val streakLastRecordedDate: String
+    )
 
     fun loadBooks(): List<Book> {
         if (!stateFile.exists()) return emptyList()
@@ -65,6 +73,7 @@ class WordwaveLocalStorage(private val context: Context) {
                 val bookmarks = parseBookmarksJson(obj.optJSONArray("bookmarks")).orEmpty()
                 val currentChapterNum = obj.optInt("currentChapterNumber", 1)
                 val progressPercent = obj.optInt("progressPercent", 0)
+                val currentSentenceIndex = obj.optInt("currentSentenceIndex", 0).coerceAtLeast(0)
                 val currentPositionSeconds = obj.optInt("currentPositionSeconds", 0)
                 val currentChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
                 val currentChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
@@ -87,6 +96,13 @@ class WordwaveLocalStorage(private val context: Context) {
                 val genreLabel = obj.optString("genreLabel", "Tiểu thuyết")
                 val totalDurationFormatted = obj.optString("totalDurationFormatted", "00:00")
                 val totalChaptersCount = obj.optInt("totalChaptersCount", 1)
+                val currentChapterProgressPercent = if (obj.has("currentChapterProgressPercent")) {
+                    obj.optInt("currentChapterProgressPercent", 0).coerceIn(0, 100)
+                } else if (totalChaptersCount <= 1) {
+                    progressPercent.coerceIn(0, 100)
+                } else {
+                    0
+                }
                 val synopsis = obj.optString("synopsis", "")
                 val formatName = obj.optString("format", BookFormat.EPUB.name)
                 val format = runCatching { BookFormat.valueOf(formatName) }.getOrDefault(BookFormat.EPUB)
@@ -99,7 +115,7 @@ class WordwaveLocalStorage(private val context: Context) {
                 val chapters = EpubAndTxtParser.loadCachedChapters(
                     epubFilePath = epubFilePath,
                     currentChapterNumber = currentChapterNum,
-                    currentProgressPercent = progressPercent
+                    currentProgressPercent = currentChapterProgressPercent
                 )
 
                 // Lazy load: sentences are loaded on-demand when entering Reader, not during initial library restore
@@ -136,7 +152,9 @@ class WordwaveLocalStorage(private val context: Context) {
                         bookmarks = bookmarks,
                         epubFilePath = epubFilePath,
                         coverImagePath = coverImagePath,
-                        currentChapterNumber = currentChapterNum
+                        currentChapterNumber = currentChapterNum,
+                        currentSentenceIndex = currentSentenceIndex,
+                        currentChapterProgressPercent = currentChapterProgressPercent
                     )
                 )
             }
@@ -164,6 +182,8 @@ class WordwaveLocalStorage(private val context: Context) {
                     put("currentChapterTitle", book.currentChapterTitle)
                     put("currentChapterShortLabel", book.currentChapterShortLabel)
                     put("currentChapterNumber", book.currentChapterNumber)
+                    put("currentSentenceIndex", book.currentSentenceIndex)
+                    put("currentChapterProgressPercent", book.currentChapterProgressPercent)
                     put("progressPercent", book.progressPercent)
                     put("currentPositionSeconds", book.currentPositionSeconds)
                     put("totalDurationSeconds", book.totalDurationSeconds)
@@ -202,8 +222,31 @@ class WordwaveLocalStorage(private val context: Context) {
             val root = JSONObject().apply {
                 put("books", booksArray)
             }
-            stateFile.writeText(root.toString(), Charsets.UTF_8)
+            val tmpFile = File(context.filesDir, "wordwave_library_state.json.tmp")
+            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmpFile.renameTo(stateFile)) {
+                stateFile.writeText(root.toString(), Charsets.UTF_8)
+                tmpFile.delete()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed saving books state", err)
         }
+    }
+
+    fun loadReadingStatsSnapshot(): ReadingStatsSnapshot {
+        return ReadingStatsSnapshot(
+            totalReadingSeconds = prefs.getLong("totalReadingSeconds", 0L),
+            currentStreakDays = prefs.getInt("currentStreakDays", 0),
+            streakLastRecordedDate = prefs.getString("streakLastRecordedDate", "") ?: ""
+        )
+    }
+
+    fun saveReadingStatsSnapshot(snapshot: ReadingStatsSnapshot) {
+        prefs.edit()
+            .putLong("totalReadingSeconds", snapshot.totalReadingSeconds.coerceAtLeast(0L))
+            .putInt("currentStreakDays", snapshot.currentStreakDays.coerceAtLeast(0))
+            .putString("streakLastRecordedDate", snapshot.streakLastRecordedDate)
+            .apply()
     }
 
     fun recordReadingSession(durationSeconds: Long) {

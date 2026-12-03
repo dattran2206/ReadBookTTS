@@ -172,11 +172,12 @@ fun BookDetailScreen(
 ) {
     val book = uiState.book
     var showDeleteDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var chapterTabClickTrigger by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     // Tính toán trước index của chương hiện tại để ngay từ frame render đầu tiên danh sách đã nằm đúng vị trí
-    val initialChapterListIndex = androidx.compose.runtime.remember(book.id) {
+    val initialChapterListIndex = androidx.compose.runtime.remember(book.id, book.currentChapterNumber, book.chapters.size) {
         val idx = book.chapters.indexOfFirst { it.number == book.currentChapterNumber }
-        if (idx > 0) 3 + idx else 0
+        if (idx > 0) (3 + idx - 1).coerceAtLeast(0) else 0
     }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(
         initialFirstVisibleItemIndex = initialChapterListIndex
@@ -196,18 +197,22 @@ fun BookDetailScreen(
         }
     }
 
-    // Khi back lại từ ReaderScreen: scrollToItem tức thời (0ms, không animation) để loại bỏ hoàn toàn hiện tượng hiện đầu trang rồi mới giật cuộn
+    // Khi mở màn hình, bấm tab Mục lục chương, hoặc back lại từ ReaderScreen: scrollToItem tức thời (0ms) tới đúng chương đang đọc
     androidx.compose.runtime.LaunchedEffect(
+        book.id,
+        book.currentChapterNumber,
+        book.chapters.size,
         uiState.selectedTab,
-        resumeTrigger
+        resumeTrigger,
+        chapterTabClickTrigger
     ) {
-        if (uiState.selectedTab == BookDetailTab.CHAPTERS && book.chapters.isNotEmpty() && resumeTrigger > 0L) {
+        if (uiState.selectedTab == BookDetailTab.CHAPTERS && book.chapters.isNotEmpty()) {
             val chapterIdx = book.chapters.indexOfFirst { it.number == book.currentChapterNumber }
             if (chapterIdx >= 0) {
-                val targetListIndex = if (chapterIdx == 0) 0 else 3 + chapterIdx
+                val targetListIndex = if (chapterIdx == 0) 0 else (3 + chapterIdx - 1).coerceAtLeast(0)
                 listState.scrollToItem(
                     index = targetListIndex,
-                    scrollOffset = if (chapterIdx == 0) 0 else -40
+                    scrollOffset = 0
                 )
             }
         }
@@ -282,7 +287,12 @@ fun BookDetailScreen(
                 BookDetailTabsRow(
                     selectedTab = uiState.selectedTab,
                     bookmarkCount = book.bookmarks.size,
-                    onSelectTab = onSelectTab
+                    onSelectTab = { tab ->
+                        onSelectTab(tab)
+                        if (tab == BookDetailTab.CHAPTERS) {
+                            chapterTabClickTrigger++
+                        }
+                    }
                 )
             }
 

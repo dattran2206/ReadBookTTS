@@ -136,7 +136,14 @@ class SherpaOnnxTtsController(
                     speed = clampedSpeed,
                     cacheKey = cacheKey,
                     isCancelledCheck = { activeUtteranceGen != gen }
-                ) ?: return@launch
+                )
+                if (audio == null) {
+                    if (activeUtteranceGen == gen) {
+                        Log.w(TAG, "AI TTS returned empty/null audio for sentence $sentenceIndex -> advancing")
+                        onSentenceDone?.invoke(sentenceIndex)
+                    }
+                    return@launch
+                }
 
                 ensureActive()
                 if (activeUtteranceGen != gen) return@launch

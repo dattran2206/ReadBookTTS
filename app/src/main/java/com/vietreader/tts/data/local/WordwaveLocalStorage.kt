@@ -309,6 +309,12 @@ class WordwaveLocalStorage(private val context: Context) {
         val userRoleBadge = prefs.getString("userRoleBadge", "Độc giả") ?: "Độc giả"
         val backupAccountEmail = prefs.getString("backupAccountEmail", "") ?: ""
         val lastBackupTimestamp = prefs.getLong("lastBackupTimestamp", 0L)
+        val sleepTimerExplicit = prefs.getBoolean("sleepTimerDefaultExplicitlySet", false)
+        val defaultSleepTimerMinutes = if (sleepTimerExplicit) {
+            prefs.getInt("defaultSleepTimerMinutes", 0).coerceIn(0, 480)
+        } else {
+            0
+        }
 
         return AppSettings(
             userName = userName,
@@ -330,11 +336,15 @@ class WordwaveLocalStorage(private val context: Context) {
             reminderMinute = reminderMinute,
             reminderDays = daysSet,
             reminderTimeLabel = prefs.getString("reminderTimeLabel", "Nhắc đọc 21:00 (Hàng ngày)") ?: "Nhắc đọc 21:00 (Hàng ngày)",
-            defaultSleepTimerMinutes = prefs.getInt("defaultSleepTimerMinutes", 30),
+            defaultSleepTimerMinutes = defaultSleepTimerMinutes,
             highlightLevel = highlightLevel,
             backupAccountEmail = backupAccountEmail,
             lastBackupTimestamp = lastBackupTimestamp
         )
+    }
+
+    fun markDefaultSleepTimerExplicitlySet() {
+        prefs.edit().putBoolean("sleepTimerDefaultExplicitlySet", true).apply()
     }
 
     fun saveAppSettings(settings: AppSettings) {

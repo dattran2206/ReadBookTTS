@@ -5,6 +5,9 @@ import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.util.Log
 import com.vietreader.tts.domain.model.AmbientIconType
@@ -41,9 +44,14 @@ class BackgroundMusicController(private val context: Context) {
     private val customDir = File(rootDir, "custom").apply { mkdirs() }
 
     private val playerLock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaPlayer: MediaPlayer? = null
     private var currentLoadedPath: String? = null
     private var currentVolumePercent: Int = 25
+    private var desiredShouldPlay: Boolean = false
+    private var desiredTrack: AmbientTrack? = null
+    private var isDucked: Boolean = false
+    private var consecutiveErrors: Int = 0
 
     fun getBuiltInTracks(): List<AmbientTrack> {
         val assetTracks = discoverAssetAmbientTracks()
@@ -199,79 +207,137 @@ class BackgroundMusicController(private val context: Context) {
         volumePercent: Int
     ) {
         synchronized(playerLock) {
+            desiredShouldPlay = shouldPlay
+            desiredTrack = track
             currentVolumePercent = volumePercent.coerceIn(0, 100)
             if (!shouldPlay || track == null) {
+                mainHandler.removeCallbacksAndMessages(null)
+                consecutiveErrors = 0
                 pauseInternal()
                 return
             }
 
             val sourceKey = track.filePath
             try {
-                if (mediaPlayer == null || currentLoadedPath != sourceKey) {
-                    releaseInternal()
-                    val mp = MediaPlayer()
-                    mp.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-
-                    if (sourceKey.startsWith(ASSET_PREFIX)) {
-                        val assetRelPath = sourceKey.removePrefix(ASSET_PREFIX)
-                        val configured = runCatching {
-                            val afd = context.assets.openFd(assetRelPath)
-                            try {
-                                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                                mp.isLooping = true
-                                mp.prepare()
-                            } finally {
-                                afd.close()
-                            }
-                            true
-                        }.getOrDefault(false)
-
-                        if (!configured) {
-                            val fallbackFile = getOrExtractAssetFallback(assetRelPath)
-                            mp.reset()
-                            mp.setAudioAttributes(
-                                AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .build()
-                            )
-                            mp.setDataSource(fallbackFile.absolutePath)
-                            mp.isLooping = true
-                            mp.prepare()
-                        }
-                    } else {
-                        val file = File(sourceKey)
-                        if (!file.exists()) {
-                            Log.w(TAG, "Ambient track file does not exist yet: $sourceKey")
-                            mp.release()
-                            return
-                        }
-                        mp.setDataSource(file.absolutePath)
-                        mp.isLooping = true
-                        mp.prepare()
+                val existing = mediaPlayer
+                if (existing != null && currentLoadedPath == sourceKey) {
+                    val vol = computeEffectiveVolume()
+                    existing.setVolume(vol, vol)
+                    existing.isLooping = true
+                    if (!existing.isPlaying) {
+                        existing.start()
                     }
-
-                    val vol = computeScalarVolume(currentVolumePercent)
-                    mp.setVolume(vol, vol)
-                    mp.start()
-                    mediaPlayer = mp
-                    currentLoadedPath = sourceKey
-                } else {
-                    val mp = mediaPlayer ?: return
-                    val vol = computeScalarVolume(currentVolumePercent)
-                    mp.setVolume(vol, vol)
-                    if (!mp.isPlaying) {
-                        mp.start()
-                    }
+                    consecutiveErrors = 0
+                    return
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error playing ambient track ${track.title}: ${e.message}")
+                Log.w(TAG, "Existing ambient MediaPlayer unhealthy, recreating: ${e.message}")
                 releaseInternal()
+            }
+
+            createAndStartPlayerLocked(track, sourceKey)
+        }
+    }
+
+    private fun createAndStartPlayerLocked(track: AmbientTrack, sourceKey: String) {
+        try {
+            releaseInternal()
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            runCatching {
+                mp.setWakeMode(context.applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+            }.onFailure { e ->
+                Log.w(TAG, "Could not set WakeMode on ambient MediaPlayer: ${e.message}")
+            }
+
+            if (sourceKey.startsWith(ASSET_PREFIX)) {
+                val assetRelPath = sourceKey.removePrefix(ASSET_PREFIX)
+                // Always extract to local file so NuPlayer loops MP3/WAV reliably at EOF
+                val localFile = getOrExtractAssetFallback(assetRelPath)
+                mp.setDataSource(localFile.absolutePath)
+            } else {
+                val file = File(sourceKey)
+                if (!file.exists()) {
+                    Log.w(TAG, "Ambient track file does not exist yet: $sourceKey")
+                    mp.release()
+                    return
+                }
+                mp.setDataSource(file.absolutePath)
+            }
+
+            mp.isLooping = true
+            mp.setOnErrorListener { failedMp, what, extra ->
+                Log.w(TAG, "Ambient MediaPlayer error (what=$what, extra=$extra) for ${track.title}")
+                synchronized<Unit>(playerLock) {
+                    if (failedMp !== mediaPlayer) {
+                        runCatching { failedMp.release() }
+                    } else {
+                        releaseInternal()
+                        if (desiredShouldPlay && consecutiveErrors < 3) {
+                            consecutiveErrors++
+                            mainHandler.removeCallbacksAndMessages(null)
+                            mainHandler.postDelayed({ recoverPlaybackIfExpected() }, 400L)
+                        }
+                    }
+                    Unit
+                }
+                true
+            }
+            mp.setOnCompletionListener { completedMp ->
+                synchronized(playerLock) {
+                    if (completedMp === mediaPlayer && desiredShouldPlay) {
+                        Log.w(TAG, "Ambient MediaPlayer reached onCompletion unexpectedly -> restarting loop")
+                        try {
+                            completedMp.seekTo(0)
+                            completedMp.isLooping = true
+                            completedMp.start()
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed restarting loop in onCompletion, recreating player: ${e.message}")
+                            releaseInternal()
+                            mainHandler.removeCallbacksAndMessages(null)
+                            mainHandler.postDelayed({ recoverPlaybackIfExpected() }, 200L)
+                        }
+                    }
+                }
+            }
+
+            mp.prepare()
+            val vol = computeEffectiveVolume()
+            mp.setVolume(vol, vol)
+            mp.start()
+            mediaPlayer = mp
+            currentLoadedPath = sourceKey
+            consecutiveErrors = 0
+        } catch (e: Exception) {
+            Log.e(TAG, "Error playing ambient track ${track.title}: ${e.message}", e)
+            releaseInternal()
+        }
+    }
+
+    private fun recoverPlaybackIfExpected() {
+        synchronized(playerLock) {
+            val track = desiredTrack
+            if (desiredShouldPlay && track != null && mediaPlayer == null) {
+                Log.i(TAG, "Recovering ambient playback for ${track.title} (attempt $consecutiveErrors)")
+                createAndStartPlayerLocked(track, track.filePath)
+            }
+        }
+    }
+
+    fun setDucked(ducked: Boolean) {
+        synchronized(playerLock) {
+            if (isDucked == ducked) return
+            isDucked = ducked
+            val vol = computeEffectiveVolume()
+            runCatching {
+                mediaPlayer?.setVolume(vol, vol)
+            }.onFailure { e ->
+                Log.w(TAG, "Failed applying ducked volume: ${e.message}")
             }
         }
     }
@@ -279,21 +345,30 @@ class BackgroundMusicController(private val context: Context) {
     fun updateVolume(volumePercent: Int) {
         synchronized(playerLock) {
             currentVolumePercent = volumePercent.coerceIn(0, 100)
-            val vol = computeScalarVolume(currentVolumePercent)
+            val vol = computeEffectiveVolume()
             runCatching {
                 mediaPlayer?.setVolume(vol, vol)
+            }.onFailure { e ->
+                Log.w(TAG, "Failed updating ambient volume: ${e.message}")
             }
         }
     }
 
     fun pause() {
         synchronized(playerLock) {
+            desiredShouldPlay = false
+            mainHandler.removeCallbacksAndMessages(null)
             pauseInternal()
         }
     }
 
     fun release() {
         synchronized(playerLock) {
+            desiredShouldPlay = false
+            desiredTrack = null
+            isDucked = false
+            consecutiveErrors = 0
+            mainHandler.removeCallbacksAndMessages(null)
             releaseInternal()
         }
     }
@@ -328,6 +403,11 @@ class BackgroundMusicController(private val context: Context) {
             }
         }
         return destFile
+    }
+
+    private fun computeEffectiveVolume(): Float {
+        val base = computeScalarVolume(currentVolumePercent)
+        return if (isDucked) (base * 0.25f) else base
     }
 
     /**

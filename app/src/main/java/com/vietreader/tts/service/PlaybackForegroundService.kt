@@ -115,6 +115,7 @@ class PlaybackForegroundService : Service() {
     private var isForegroundPromoted: Boolean = false
     private var isNoisyReceiverRegistered: Boolean = false
     private var idleShutdownJob: Job? = null
+    private var demoteForegroundJob: Job? = null
 
     private var cachedCoverPath: String? = null
     private var cachedGradient: CoverGradient? = null
@@ -143,11 +144,16 @@ class PlaybackForegroundService : Service() {
                 Log.i(TAG, "AudioFocus lost permanently -> pausing playback")
                 hasAudioFocus = false
                 resumeOnFocusGain = false
+                repository.setAmbientMusicDucked(false)
                 repository.pausePlayback()
             }
 
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                Log.i(TAG, "AudioFocus lost transiently (can duck) -> ducking ambient music")
+                repository.setAmbientMusicDucked(true)
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 val currentlyPlaying = repository.playbackState.value?.isPlaying == true
                 if (currentlyPlaying) {
                     Log.i(TAG, "AudioFocus lost transiently -> pausing and marking resumeOnFocusGain")
@@ -158,6 +164,7 @@ class PlaybackForegroundService : Service() {
 
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
+                repository.setAmbientMusicDucked(false)
                 if (resumeOnFocusGain) {
                     Log.i(TAG, "AudioFocus regained -> resuming playback")
                     resumeOnFocusGain = false
@@ -240,6 +247,9 @@ class PlaybackForegroundService : Service() {
         isServiceRunning = false
         idleShutdownJob?.cancel()
         idleShutdownJob = null
+        demoteForegroundJob?.cancel()
+        demoteForegroundJob = null
+        repository.setAmbientMusicDucked(false)
         unregisterNoisyReceiver()
         abandonAudioFocus()
         releaseWakeLock()
@@ -276,12 +286,16 @@ class PlaybackForegroundService : Service() {
                 if (playback.isPlaying) {
                     idleShutdownJob?.cancel()
                     idleShutdownJob = null
+                    demoteForegroundJob?.cancel()
+                    demoteForegroundJob = null
                     requestAudioFocus()
                     acquireWakeLock()
                     registerNoisyReceiver()
                 } else {
-                    releaseWakeLock()
-                    unregisterNoisyReceiver()
+                    if (!resumeOnFocusGain) {
+                        releaseWakeLock()
+                        unregisterNoisyReceiver()
+                    }
                     scheduleIdleShutdownIfPaused()
                 }
 
@@ -487,21 +501,34 @@ class PlaybackForegroundService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
                 isForegroundPromoted = true
-                // If startForegroundService() was called right before playback paused, satisfy Android 14's
-                // mandatory startForeground() contract first and then immediately detach foreground status
                 if (!state.isPlaying) {
-                    demoteForeground(removeNotification = false)
+                    scheduleDemoteForegroundIfPaused()
+                } else {
+                    demoteForegroundJob?.cancel()
+                    demoteForegroundJob = null
                 }
             }.onFailure { e ->
                 Log.w(TAG, "Failed to promote foreground service: ${e.message}")
                 notificationManager?.notify(NOTIFICATION_ID, notification)
             }
         } else if (isForegroundPromoted || forceUpdate || state.bookId.isNotBlank()) {
-            if (!state.isPlaying && isForegroundPromoted) {
-                // Keep notification visible while paused so user can resume from Lock Screen
-                demoteForeground(removeNotification = false)
+            if (state.isPlaying) {
+                demoteForegroundJob?.cancel()
+                demoteForegroundJob = null
+            } else {
+                scheduleDemoteForegroundIfPaused()
             }
             notificationManager?.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun scheduleDemoteForegroundIfPaused() {
+        if (resumeOnFocusGain || demoteForegroundJob?.isActive == true) return
+        demoteForegroundJob = serviceScope.launch {
+            delay(30_000L)
+            if (repository.playbackState.value?.isPlaying != true && !resumeOnFocusGain) {
+                demoteForeground(removeNotification = false)
+            }
         }
     }
 
@@ -603,7 +630,10 @@ class PlaybackForegroundService : Service() {
     private fun handleStopCommand() {
         idleShutdownJob?.cancel()
         idleShutdownJob = null
+        demoteForegroundJob?.cancel()
+        demoteForegroundJob = null
         resumeOnFocusGain = false
+        repository.setAmbientMusicDucked(false)
         repository.stopPlayback()
         repository.releaseAiVoiceEngine()
         abandonAudioFocus()
@@ -665,7 +695,6 @@ class PlaybackForegroundService : Service() {
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attributes)
             .setAcceptsDelayedFocusGain(true)
-            .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener(audioFocusChangeListener)
             .build()
         audioFocusRequest = req

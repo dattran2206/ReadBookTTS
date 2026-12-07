@@ -57,7 +57,7 @@ data class AppSettings(
     val reminderMinute: Int = 0,
     val reminderDays: Set<Int> = setOf(1, 2, 3, 4, 5, 6, 7),
     val reminderTimeLabel: String = "Nhắc đọc 21:00 (Hàng ngày)",
-    val defaultSleepTimerMinutes: Int = 30,
+    val defaultSleepTimerMinutes: Int = 0,
     val highlightLevel: HighlightLevel = HighlightLevel.SENTENCE,
     val backupAccountEmail: String = "",
     val lastBackupTimestamp: Long = 0L,

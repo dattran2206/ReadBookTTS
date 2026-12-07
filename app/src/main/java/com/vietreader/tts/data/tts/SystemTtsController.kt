@@ -69,6 +69,8 @@ class SystemTtsController(
     @Volatile
     var isCurrentUtteranceLengthModified: Boolean = false
         private set
+    @Volatile
+    private var lastRetriedSentenceIndex: Int = -1
     private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
@@ -101,6 +103,7 @@ class SystemTtsController(
                 override fun onStart(utteranceId: String?) {
                     val (index, genId) = parseUtteranceId(utteranceId) ?: return
                     if (!isCancelledOrStopped && genId == activeUtteranceGen && index == currentSpeakingIndex) {
+                        lastRetriedSentenceIndex = -1
                         _isSpeaking.value = true
                         onSentenceStart?.invoke(index)
                     }
@@ -109,9 +112,20 @@ class SystemTtsController(
                 override fun onDone(utteranceId: String?) {
                     val (index, genId) = parseUtteranceId(utteranceId) ?: return
                     if (!isCancelledOrStopped && genId == activeUtteranceGen && index == currentSpeakingIndex) {
+                        lastRetriedSentenceIndex = -1
                         _isSpeaking.value = false
                         currentSpeakingIndex = -1
                         onSentenceDone?.invoke(index)
+                    }
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    val (index, genId) = parseUtteranceId(utteranceId) ?: return
+                    if (!isCancelledOrStopped && genId == activeUtteranceGen && index == currentSpeakingIndex) {
+                        Log.w(TAG, "TTS utterance $utteranceId stopped unexpectedly (interrupted=$interrupted)")
+                        _isSpeaking.value = false
+                        currentSpeakingIndex = -1
+                        onError?.invoke(index, "Giọng đọc hệ thống bị ngắt đột ngột")
                     }
                 }
 
@@ -316,13 +330,21 @@ class SystemTtsController(
         engine.setSpeechRate(currentSpeed)
         engine.setPitch(currentPitch)
 
+        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(3500)
+        val safeSpeechText = if (sanitized.length > maxLen) {
+            Log.w(TAG, "Clamping utterance at sentence $sentenceIndex from ${sanitized.length} to $maxLen chars")
+            sanitized.take(maxLen)
+        } else {
+            sanitized
+        }
+
         val utteranceId = "${UTTERANCE_PREFIX}${sentenceIndex}_gen_${gen}"
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
         val speakResult = engine.speak(
-            sanitized,
+            safeSpeechText,
             TextToSpeech.QUEUE_FLUSH,
             params,
             utteranceId
@@ -330,6 +352,25 @@ class SystemTtsController(
 
         if (speakResult != TextToSpeech.SUCCESS) {
             Log.e(TAG, "Failed to queue speak for utterance $utteranceId, code: $speakResult")
+            if (lastRetriedSentenceIndex != sentenceIndex) {
+                lastRetriedSentenceIndex = sentenceIndex
+                Log.w(TAG, "Reinitializing System TextToSpeech and retrying sentence $sentenceIndex")
+                pendingSpeakAction = {
+                    speakSentence(sentenceIndex, text, speed, pitch)
+                }
+                _isReady.value = false
+                runCatching {
+                    tts?.setOnUtteranceProgressListener(null)
+                    tts?.shutdown()
+                }
+                tts = null
+                initializeTts()
+            } else {
+                lastRetriedSentenceIndex = -1
+                _isSpeaking.value = false
+                currentSpeakingIndex = -1
+                onError?.invoke(sentenceIndex, "Không thể phát giọng đọc hệ thống (code=$speakResult)")
+            }
         }
     }
 
@@ -339,6 +380,7 @@ class SystemTtsController(
     fun stop() {
         pendingSpeakAction = null
         isCancelledOrStopped = true
+        lastRetriedSentenceIndex = -1
         activeUtteranceGen = utteranceGenCounter.incrementAndGet()
         currentSpeakingIndex = -1
         mainHandler.removeCallbacksAndMessages(null)

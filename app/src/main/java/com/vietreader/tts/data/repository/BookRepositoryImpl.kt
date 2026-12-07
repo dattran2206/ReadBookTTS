@@ -94,10 +94,10 @@ class BookRepositoryImpl : BookRepository {
     private val _appSettings = MutableStateFlow(AppSettings())
     override val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
-    private val _sleepTimerMinutes = MutableStateFlow(30)
+    private val _sleepTimerMinutes = MutableStateFlow(0)
     override val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes.asStateFlow()
 
-    private val _sleepTimerRemainingSeconds = MutableStateFlow(30 * 60)
+    private val _sleepTimerRemainingSeconds = MutableStateFlow(0)
     override val sleepTimerRemainingSeconds: StateFlow<Int> = _sleepTimerRemainingSeconds.asStateFlow()
 
     private val _ambientTracks = MutableStateFlow<List<AmbientTrack>>(emptyList())
@@ -122,6 +122,8 @@ class BookRepositoryImpl : BookRepository {
     private var sleepTimerJob: Job? = null
     private var readingTimeTrackerJob: Job? = null
     private var wordPacingJob: Job? = null
+    private var speechWatchdogJob: Job? = null
+    private var speechWatchdogRetries: Int = 0
     private var playbackTickerJob: Job? = null
     private var persistJob: Job? = null
     private var chapterLoadingJob: Job? = null
@@ -220,6 +222,9 @@ class BookRepositoryImpl : BookRepository {
             val handleSentenceStartCallback: (Int) -> Unit = { sentenceIndex ->
                 repoScope.launch(Dispatchers.Main) {
                     if (sentenceIndex < 0) return@launch
+                    speechWatchdogJob?.cancel()
+                    speechWatchdogJob = null
+                    speechWatchdogRetries = 0
                     val current = _playbackState.value ?: return@launch
                     if (current.activeSentenceIndex != sentenceIndex) {
                         val book = _books.value.find { it.id == current.bookId } ?: return@launch
@@ -244,6 +249,8 @@ class BookRepositoryImpl : BookRepository {
                         _previewingVoiceId.value = null
                         restoreActiveBookVoice()
                     } else {
+                        speechWatchdogJob?.cancel()
+                        speechWatchdogJob = null
                         sentenceDelayJob?.cancel()
                         sentenceDelayJob = launch {
                             handleSentenceCompleted(sentenceIndex)
@@ -259,6 +266,8 @@ class BookRepositoryImpl : BookRepository {
                         _previewingVoiceId.value = null
                         restoreActiveBookVoice()
                     } else {
+                        speechWatchdogJob?.cancel()
+                        speechWatchdogJob = null
                         sentenceDelayJob?.cancel()
                         sentenceDelayJob = launch {
                             handleSentenceCompleted(sentenceIndex)
@@ -440,6 +449,9 @@ class BookRepositoryImpl : BookRepository {
     override fun selectChapterForPlayback(bookId: String, chapterNumber: Int) {
         val wasPlaying = _playbackState.value?.isPlaying == true
         sentenceDelayJob?.cancel()
+        speechWatchdogJob?.cancel()
+        speechWatchdogJob = null
+        speechWatchdogRetries = 0
         _previewingVoiceId.value = null
         ttsController?.stop()
         sherpaController?.stop()
@@ -744,6 +756,9 @@ class BookRepositoryImpl : BookRepository {
 
     override fun pausePlayback() {
         sentenceDelayJob?.cancel()
+        speechWatchdogJob?.cancel()
+        speechWatchdogJob = null
+        speechWatchdogRetries = 0
         wordPacingJob?.cancel()
         wordPacingJob = null
         sleepTimerJob?.cancel()
@@ -758,6 +773,9 @@ class BookRepositoryImpl : BookRepository {
 
     override fun stopPlayback() {
         sentenceDelayJob?.cancel()
+        speechWatchdogJob?.cancel()
+        speechWatchdogJob = null
+        speechWatchdogRetries = 0
         wordPacingJob?.cancel()
         wordPacingJob = null
         stopPlaybackTicker()
@@ -781,6 +799,11 @@ class BookRepositoryImpl : BookRepository {
         isAutoAdvance: Boolean = false
     ) {
         sentenceDelayJob?.cancel()
+        speechWatchdogJob?.cancel()
+        speechWatchdogJob = null
+        if (!isAutoAdvance) {
+            speechWatchdogRetries = 0
+        }
         wordPacingJob?.cancel()
         wordPacingJob = null
         if (!isAutoAdvance) {
@@ -825,16 +848,19 @@ class BookRepositoryImpl : BookRepository {
 
     private fun playCurrentSentence() {
         sentenceDelayJob?.cancel()
+        speechWatchdogJob?.cancel()
+        speechWatchdogJob = null
         val current = _playbackState.value ?: return
         if (!current.isPlaying) return
         startPlaybackTicker()
+        syncBackgroundMusicPlayback()
 
-        var book = _books.value.find { it.id == current.bookId } ?: return
+        val book = _books.value.find { it.id == current.bookId } ?: return
 
-        // If book sentences are empty, ensure chapter is loaded
+        // If book sentences are empty, trigger async chapter load and let its completion callback call playCurrentSentence()
         if (book.sentences.isEmpty() && !book.epubFilePath.isNullOrBlank()) {
             selectChapterForPlayback(book.id, book.currentChapterNumber)
-            book = _books.value.find { it.id == current.bookId } ?: return
+            return
         }
 
         if (book.sentences.isEmpty()) {
@@ -881,6 +907,26 @@ class BookRepositoryImpl : BookRepository {
                 speed = speed,
                 pitch = pitch
             )
+
+            // Watchdog: recover if Android System TTS drops an utterance without calling onStart/onDone/onError
+            speechWatchdogJob = repoScope.launch(Dispatchers.Main) {
+                delay(8_000L)
+                val stateNow = _playbackState.value ?: return@launch
+                if (stateNow.isPlaying &&
+                    stateNow.activeSentenceIndex == sentenceIdx &&
+                    ttsController?.isSpeaking?.value != true
+                ) {
+                    if (speechWatchdogRetries < 1) {
+                        speechWatchdogRetries++
+                        Log.w(TAG, "System TTS watchdog triggered at sentence $sentenceIdx -> retrying")
+                        playCurrentSentence()
+                    } else {
+                        speechWatchdogRetries = 0
+                        Log.w(TAG, "System TTS watchdog triggered twice at sentence $sentenceIdx -> advancing")
+                        handleSentenceCompleted(sentenceIdx)
+                    }
+                }
+            }
         }
 
         // Fallback word tracker in case active engine doesn't emit onRangeStart
@@ -1586,6 +1632,7 @@ class BookRepositoryImpl : BookRepository {
 
     override fun updateDefaultSleepTimer(minutes: Int) {
         val clamped = minutes.coerceIn(0, 480)
+        localStorage?.markDefaultSleepTimerExplicitlySet()
         _appSettings.update { current ->
             val next = current.copy(defaultSleepTimerMinutes = clamped)
             localStorage?.saveAppSettings(next)
@@ -1996,6 +2043,10 @@ class BookRepositoryImpl : BookRepository {
             delay(300L)
             localStorage?.saveAmbientMusicSettings(_ambientMusicSettings.value)
         }
+    }
+
+    override fun setAmbientMusicDucked(ducked: Boolean) {
+        backgroundMusicController?.setDucked(ducked)
     }
 
     override fun selectAmbientTrack(trackId: String) {

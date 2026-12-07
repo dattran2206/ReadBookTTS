@@ -92,6 +92,7 @@ interface BookRepository {
     fun recordReadingTime(seconds: Long)
     fun setAmbientMusicEnabled(enabled: Boolean)
     fun setAmbientMusicVolume(volumePercent: Int)
+    fun setAmbientMusicDucked(ducked: Boolean)
     fun selectAmbientTrack(trackId: String)
     fun togglePreviewAmbientTrack(trackId: String)
     fun stopAmbientPreview()

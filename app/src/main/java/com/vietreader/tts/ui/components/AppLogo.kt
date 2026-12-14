@@ -21,9 +21,9 @@ import com.vietreader.tts.R
  */
 @Composable
 fun AppLogo(
+    modifier: Modifier = Modifier,
     size: Dp = 32.dp,
-    cornerRadius: Dp = 9.dp,
-    modifier: Modifier = Modifier
+    cornerRadius: Dp = 9.dp
 ) {
     Box(
         modifier = modifier

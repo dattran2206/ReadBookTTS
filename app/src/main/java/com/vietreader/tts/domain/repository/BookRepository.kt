@@ -6,11 +6,13 @@ import com.vietreader.tts.domain.model.AmbientMusicSettings
 import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReaderMode
 import com.vietreader.tts.domain.model.ReadingThemeMode
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceTuningSettings
 import kotlinx.coroutines.flow.StateFlow
@@ -31,13 +33,14 @@ interface BookRepository {
     val ambientMusicSettings: StateFlow<AmbientMusicSettings>
     val previewingAmbientTrackId: StateFlow<String?>
     val showOnboarding: StateFlow<Boolean>
+    val chapterAudioCacheState: StateFlow<ChapterAudioCacheState>
 
     fun initialize(context: Context)
     suspend fun importBookFromUri(context: Context, uri: Uri): Result<Book>
     fun selectBookForDetail(bookId: String)
     fun setReaderMode(mode: ReaderMode)
     fun selectBookForPlayback(bookId: String)
-    fun selectChapterForPlayback(bookId: String, chapterNumber: Int)
+    fun selectChapterForPlayback(bookId: String, chapterNumber: Int, initialSentenceIndex: Int? = null)
     fun togglePlayPause()
     fun resumePlayback()
     fun pausePlayback()
@@ -66,6 +69,14 @@ interface BookRepository {
     fun updateHighlightLevel(level: HighlightLevel)
     fun setKeepScreenOn(enabled: Boolean)
     fun updateAudioPlaybackSettings(autoScrollEnabled: Boolean, stopAtEndOfChapter: Boolean)
+    fun updateVieNeuCachePolicy(policy: VieNeuCacheRetentionPolicy)
+    suspend fun getVieNeuAudioCacheSizeBytes(): Long
+    suspend fun clearVieNeuAudioCache()
+    suspend fun exportCurrentChapterAudioToUri(
+        context: Context,
+        uri: Uri,
+        chapterNumber: Int? = null
+    ): Result<String>
     fun updateDefaultReadingSpeed(speed: Float)
     fun toggleCloudSync()
     fun cycleReminderTime()
@@ -86,6 +97,9 @@ interface BookRepository {
     fun stopVoicePreview()
     fun isTtsSpeaking(): Boolean
     fun releaseAiVoiceEngine()
+    fun startChapterPreRender()
+    fun startBatchChapterPreRender(chapterCount: Int = 3)
+    fun cancelChapterPreRender()
     fun toggleBookmark()
     fun deleteBookmark(bookId: String, bookmarkId: String)
     fun deleteBook(bookId: String)

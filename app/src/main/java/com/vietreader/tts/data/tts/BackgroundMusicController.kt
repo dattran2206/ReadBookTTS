@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import com.vietreader.tts.domain.model.AmbientIconType
 import com.vietreader.tts.domain.model.AmbientTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
@@ -20,6 +21,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
@@ -45,6 +47,9 @@ class BackgroundMusicController(private val context: Context) {
 
     private val playerLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Wordwave-AmbientAudio").apply { isDaemon = true }
+    }
     private var mediaPlayer: MediaPlayer? = null
     private var currentLoadedPath: String? = null
     private var currentVolumePercent: Int = 25
@@ -52,6 +57,7 @@ class BackgroundMusicController(private val context: Context) {
     private var desiredTrack: AmbientTrack? = null
     private var isDucked: Boolean = false
     private var consecutiveErrors: Int = 0
+    private var prepareGeneration: Long = 0L
 
     fun getBuiltInTracks(): List<AmbientTrack> {
         val assetTracks = discoverAssetAmbientTracks()
@@ -95,6 +101,8 @@ class BackgroundMusicController(private val context: Context) {
     private fun discoverAssetAmbientTracks(): List<AmbientTrack> {
         val assetEntries = runCatching {
             context.assets.list(ASSETS_AMBIENT_FOLDER)?.toList().orEmpty()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed listing ambient music assets", e)
         }.getOrDefault(emptyList())
 
         val audioFiles = assetEntries
@@ -155,6 +163,8 @@ class BackgroundMusicController(private val context: Context) {
                     runCatching { retriever.release() }
                 }
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed inspecting asset metadata for $assetRelPath", e)
         }
         val sizeLabel = when {
             sizeBytes >= 1024L * 1024L -> "%.1f MB".format(sizeBytes / (1024f * 1024f))
@@ -175,6 +185,8 @@ class BackgroundMusicController(private val context: Context) {
         runCatching {
             val assetEntries = runCatching {
                 context.assets.list(ASSETS_AMBIENT_FOLDER)?.toList().orEmpty()
+            }.onFailure { e ->
+                Log.w(TAG, "Failed listing ambient assets during init", e)
             }.getOrDefault(emptyList())
             val hasAssetAudio = assetEntries.any {
                 it.substringAfterLast('.', "").lowercase() in SUPPORTED_AUDIO_EXTS
@@ -211,6 +223,7 @@ class BackgroundMusicController(private val context: Context) {
             desiredTrack = track
             currentVolumePercent = volumePercent.coerceIn(0, 100)
             if (!shouldPlay || track == null) {
+                prepareGeneration++
                 mainHandler.removeCallbacksAndMessages(null)
                 consecutiveErrors = 0
                 pauseInternal()
@@ -235,14 +248,24 @@ class BackgroundMusicController(private val context: Context) {
                 releaseInternal()
             }
 
-            createAndStartPlayerLocked(track, sourceKey)
+            val gen = ++prepareGeneration
+            audioExecutor.execute {
+                synchronized(playerLock) {
+                    if (gen != prepareGeneration || !desiredShouldPlay || desiredTrack?.filePath != sourceKey) {
+                        return@execute
+                    }
+                    createAndStartPlayerLocked(track, sourceKey)
+                }
+            }
         }
     }
 
     private fun createAndStartPlayerLocked(track: AmbientTrack, sourceKey: String) {
+        var localMp: MediaPlayer? = null
         try {
             releaseInternal()
             val mp = MediaPlayer()
+            localMp = mp
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -315,16 +338,21 @@ class BackgroundMusicController(private val context: Context) {
             consecutiveErrors = 0
         } catch (e: Exception) {
             Log.e(TAG, "Error playing ambient track ${track.title}: ${e.message}", e)
+            if (localMp != null && localMp !== mediaPlayer) {
+                runCatching { localMp.release() }
+            }
             releaseInternal()
         }
     }
 
     private fun recoverPlaybackIfExpected() {
-        synchronized(playerLock) {
-            val track = desiredTrack
-            if (desiredShouldPlay && track != null && mediaPlayer == null) {
-                Log.i(TAG, "Recovering ambient playback for ${track.title} (attempt $consecutiveErrors)")
-                createAndStartPlayerLocked(track, track.filePath)
+        audioExecutor.execute {
+            synchronized(playerLock) {
+                val track = desiredTrack
+                if (desiredShouldPlay && track != null && mediaPlayer == null) {
+                    Log.i(TAG, "Recovering ambient playback for ${track.title} (attempt $consecutiveErrors)")
+                    createAndStartPlayerLocked(track, track.filePath)
+                }
             }
         }
     }
@@ -356,6 +384,7 @@ class BackgroundMusicController(private val context: Context) {
 
     fun pause() {
         synchronized(playerLock) {
+            prepareGeneration++
             desiredShouldPlay = false
             mainHandler.removeCallbacksAndMessages(null)
             pauseInternal()
@@ -364,6 +393,7 @@ class BackgroundMusicController(private val context: Context) {
 
     fun release() {
         synchronized(playerLock) {
+            prepareGeneration++
             desiredShouldPlay = false
             desiredTrack = null
             isDucked = false
@@ -378,15 +408,21 @@ class BackgroundMusicController(private val context: Context) {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.pause()
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed pausing ambient MediaPlayer", e)
         }
     }
 
     private fun releaseInternal() {
         runCatching {
             mediaPlayer?.stop()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed stopping ambient MediaPlayer", e)
         }
         runCatching {
             mediaPlayer?.release()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed releasing ambient MediaPlayer", e)
         }
         mediaPlayer = null
         currentLoadedPath = null
@@ -467,6 +503,9 @@ class BackgroundMusicController(private val context: Context) {
                 isBuiltIn = false,
                 iconType = AmbientIconType.CUSTOM
             )
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Failed importing custom ambient track from $uri", e)
         }
     }
 
@@ -480,6 +519,8 @@ class BackgroundMusicController(private val context: Context) {
         runCatching {
             val f = File(track.filePath)
             if (f.exists()) f.delete()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed deleting custom ambient track ${track.filePath}", e)
         }
     }
 
@@ -492,6 +533,8 @@ class BackgroundMusicController(private val context: Context) {
                         if (idx >= 0) cursor.getString(idx) else null
                     } else null
                 }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed querying ambient track display name for $uri", e)
         }.getOrNull()
     }
 

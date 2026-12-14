@@ -71,10 +71,12 @@ fun ReadingReminderSheetContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var isEnabled by remember { mutableStateOf(initialEnabled) }
-    var selectedHour by remember { mutableIntStateOf(initialHour.coerceIn(0, 23)) }
-    var selectedMinute by remember { mutableIntStateOf(initialMinute.coerceIn(0, 59)) }
-    var selectedDays by remember { mutableStateOf(initialDays.ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) }) }
+    var isEnabled by remember(initialEnabled) { mutableStateOf(initialEnabled) }
+    var selectedHour by remember(initialHour) { mutableIntStateOf(initialHour.coerceIn(0, 23)) }
+    var selectedMinute by remember(initialMinute) { mutableIntStateOf(initialMinute.coerceIn(0, 59)) }
+    var selectedDays by remember(initialDays) {
+        mutableStateOf(initialDays.ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) })
+    }
 
     val quickPresets = listOf(
         ReminderPreset(6, 30, "06:30", "Sáng sớm"),

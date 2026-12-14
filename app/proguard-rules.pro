@@ -4,6 +4,13 @@
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 
+# Microsoft ONNX Runtime Java JNI
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
+# Apache Commons Compress (streaming .tar.bz2 extraction)
+-dontwarn org.apache.commons.compress.**
+
 # Google Play Services Auth
 -keep class com.google.android.gms.auth.** { *; }
 -dontwarn com.google.android.gms.auth.**

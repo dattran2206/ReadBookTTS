@@ -37,6 +37,7 @@ import com.vietreader.tts.data.repository.BookRepositoryImpl
 import com.vietreader.tts.domain.model.CoverGradient
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.repository.BookRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,7 +45,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
@@ -92,6 +96,8 @@ class PlaybackForegroundService : Service() {
             val appContext = context.applicationContext
             runCatching {
                 appContext.stopService(Intent(appContext, PlaybackForegroundService::class.java))
+            }.onFailure { e ->
+                Log.w(TAG, "Failed stopping PlaybackForegroundService", e)
             }
         }
     }
@@ -120,6 +126,8 @@ class PlaybackForegroundService : Service() {
     private var cachedCoverPath: String? = null
     private var cachedGradient: CoverGradient? = null
     private var cachedCoverBitmap: Bitmap? = null
+    private var lastMetadataKey: String = ""
+    private var lastSessionStateKey: String = ""
 
     private var lastNotifiedBookId: String = ""
     private var lastNotifiedChapter: String = ""
@@ -232,10 +240,16 @@ class PlaybackForegroundService : Service() {
                 if (state.isPlaying) {
                     requestAudioFocus()
                 }
-                promoteOrUpdateNotification(state, sleepMin, sleepRemSec, forceUpdate = true)
+                promoteOrUpdateNotification(
+                    state = state,
+                    sleepMinutes = sleepMin,
+                    sleepRemainingSec = sleepRemSec,
+                    coverBitmap = cachedCoverBitmap,
+                    forceUpdate = true
+                )
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -259,14 +273,23 @@ class PlaybackForegroundService : Service() {
             mediaSession?.release()
             mediaSession = null
         }
+        runCatching { cachedCoverBitmap?.recycle() }
+        cachedCoverBitmap = null
+        cachedCoverPath = null
+        cachedGradient = null
+        lastMetadataKey = ""
+        lastSessionStateKey = ""
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun observePlaybackState() {
         serviceScope.launch {
+            val sessionPlaybackFlow = repository.playbackState
+                .map { it?.copy(activeWordStart = -1, activeWordEnd = -1) }
+                .distinctUntilChanged()
             combine(
-                repository.playbackState,
+                sessionPlaybackFlow,
                 repository.sleepTimerMinutes,
                 repository.sleepTimerRemainingSeconds
             ) { playback, sleepMinutes, sleepRemainingSec ->
@@ -299,7 +322,8 @@ class PlaybackForegroundService : Service() {
                     scheduleIdleShutdownIfPaused()
                 }
 
-                updateMediaSessionState(playback)
+                val coverBitmap = resolveCoverBitmap(playback)
+                updateMediaSessionState(playback, coverBitmap)
 
                 val currentSleepMinRounded = if (sleepMinutes > 0) (sleepRemainingSec + 59) / 60 else 0
                 val majorChange = playback.bookId != lastNotifiedBookId ||
@@ -314,6 +338,7 @@ class PlaybackForegroundService : Service() {
                         state = playback,
                         sleepMinutes = sleepMinutes,
                         sleepRemainingSec = sleepRemainingSec,
+                        coverBitmap = coverBitmap,
                         forceUpdate = majorChange
                     )
                 }
@@ -424,26 +449,28 @@ class PlaybackForegroundService : Service() {
         }
     }
 
-    private fun updateMediaSessionState(state: PlaybackState) {
+    private fun updateMediaSessionState(state: PlaybackState, coverBitmap: Bitmap?) {
         val session = mediaSession ?: return
-        val coverBitmap = resolveCoverBitmap(state)
-
-        val metadata = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, "${state.chapterShortLabel} • ${state.author}")
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, state.chapterTitle)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, state.title)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, state.chapterTitle)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, state.author)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, (state.totalSeconds.coerceAtLeast(1)) * 1000L)
-            .apply {
-                if (coverBitmap != null) {
-                    putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap)
-                    putBitmap(MediaMetadata.METADATA_KEY_ART, coverBitmap)
+        val metadataKey = "${state.bookId}|${state.chapterTitle}|${state.coverImagePath}|${state.totalSeconds}|${state.coverGradient.startColorHex}"
+        if (metadataKey != lastMetadataKey) {
+            lastMetadataKey = metadataKey
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "${state.chapterShortLabel} • ${state.author}")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, state.chapterTitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, state.title)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, state.chapterTitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, state.author)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, (state.totalSeconds.coerceAtLeast(1)) * 1000L)
+                .apply {
+                    if (coverBitmap != null) {
+                        putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap)
+                        putBitmap(MediaMetadata.METADATA_KEY_ART, coverBitmap)
+                    }
                 }
-            }
-            .build()
-        session.setMetadata(metadata)
+                .build()
+            session.setMetadata(metadata)
+        }
 
         val playbackActions = AndroidPlaybackState.ACTION_PLAY or
             AndroidPlaybackState.ACTION_PAUSE or
@@ -461,23 +488,28 @@ class PlaybackForegroundService : Service() {
             AndroidPlaybackState.STATE_PAUSED
         }
 
-        val sessionPlaybackState = AndroidPlaybackState.Builder()
-            .setActions(playbackActions)
-            .setState(
-                androidState,
-                state.currentSeconds * 1000L,
-                if (state.isPlaying) state.playbackSpeed else 0f,
-                SystemClock.elapsedRealtime()
-            )
-            .build()
+        val stateKey = "$androidState|${state.bookId}|${state.chapterTitle}|${state.currentSeconds}|${state.playbackSpeed}"
+        if (stateKey != lastSessionStateKey) {
+            lastSessionStateKey = stateKey
+            val sessionPlaybackState = AndroidPlaybackState.Builder()
+                .setActions(playbackActions)
+                .setState(
+                    androidState,
+                    state.currentSeconds * 1000L,
+                    if (state.isPlaying) state.playbackSpeed else 0f,
+                    SystemClock.elapsedRealtime()
+                )
+                .build()
 
-        session.setPlaybackState(sessionPlaybackState)
+            session.setPlaybackState(sessionPlaybackState)
+        }
     }
 
     private fun promoteOrUpdateNotification(
         state: PlaybackState,
         sleepMinutes: Int,
         sleepRemainingSec: Int,
+        coverBitmap: Bitmap?,
         forceUpdate: Boolean
     ) {
         lastNotifiedBookId = state.bookId
@@ -487,7 +519,7 @@ class PlaybackForegroundService : Service() {
         lastNotifiedSecond = state.currentSeconds
         lastNotifiedSleepMinute = if (sleepMinutes > 0) (sleepRemainingSec + 59) / 60 else 0
 
-        val notification = buildMediaNotification(state, sleepMinutes, sleepRemainingSec)
+        val notification = buildMediaNotification(state, sleepMinutes, sleepRemainingSec, coverBitmap)
 
         if (!isForegroundPromoted) {
             runCatching {
@@ -508,7 +540,7 @@ class PlaybackForegroundService : Service() {
                     demoteForegroundJob = null
                 }
             }.onFailure { e ->
-                Log.w(TAG, "Failed to promote foreground service: ${e.message}")
+                Log.w(TAG, "Failed to promote foreground service: ${e.message}", e)
                 notificationManager?.notify(NOTIFICATION_ID, notification)
             }
         } else if (isForegroundPromoted || forceUpdate || state.bookId.isNotBlank()) {
@@ -535,7 +567,8 @@ class PlaybackForegroundService : Service() {
     private fun buildMediaNotification(
         state: PlaybackState,
         sleepMinutes: Int,
-        sleepRemainingSec: Int
+        sleepRemainingSec: Int,
+        coverBitmap: Bitmap?
     ): Notification {
         val openReaderIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -591,8 +624,6 @@ class PlaybackForegroundService : Service() {
         } else {
             "Đoạn ${state.activeSentenceIndex + 1} • ${state.voiceName}"
         }
-
-        val coverBitmap = resolveCoverBitmap(state)
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_wordwave)
@@ -668,6 +699,8 @@ class PlaybackForegroundService : Service() {
                 STOP_FOREGROUND_DETACH
             }
             stopForeground(flags)
+        }.onFailure { e ->
+            Log.w(TAG, "Failed demoting foreground service (removeNotification=$removeNotification)", e)
         }
         isForegroundPromoted = false
     }
@@ -699,6 +732,9 @@ class PlaybackForegroundService : Service() {
             .build()
         audioFocusRequest = req
         val res = am.requestAudioFocus(req)
+        if (res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            resumeOnFocusGain = true
+        }
         hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         return hasAudioFocus
     }
@@ -731,6 +767,8 @@ class PlaybackForegroundService : Service() {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed releasing WakeLock", e)
         }
     }
 
@@ -744,6 +782,8 @@ class PlaybackForegroundService : Service() {
                 registerReceiver(becomingNoisyReceiver, filter)
             }
             isNoisyReceiverRegistered = true
+        }.onFailure { e ->
+            Log.w(TAG, "Failed registering ACTION_AUDIO_BECOMING_NOISY receiver", e)
         }
     }
 
@@ -751,19 +791,22 @@ class PlaybackForegroundService : Service() {
         if (!isNoisyReceiverRegistered) return
         runCatching {
             unregisterReceiver(becomingNoisyReceiver)
+        }.onFailure { e ->
+            Log.w(TAG, "Failed unregistering ACTION_AUDIO_BECOMING_NOISY receiver", e)
         }
         isNoisyReceiverRegistered = false
     }
 
-    private fun resolveCoverBitmap(state: PlaybackState): Bitmap? {
+    private suspend fun resolveCoverBitmap(state: PlaybackState): Bitmap? {
         val path = state.coverImagePath
         if (!path.isNullOrBlank()) {
             if (path == cachedCoverPath && cachedCoverBitmap != null) {
                 return cachedCoverBitmap
             }
-            val file = File(path)
-            if (file.exists()) {
-                val decoded = runCatching {
+            val decoded = withContext(Dispatchers.IO) {
+                val file = File(path)
+                if (!file.exists()) return@withContext null
+                runCatching {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(file.absolutePath, opts)
                     val maxDim = maxOf(opts.outWidth, opts.outHeight)
@@ -772,12 +815,18 @@ class PlaybackForegroundService : Service() {
                         file.absolutePath,
                         BitmapFactory.Options().apply { inSampleSize = sampleSize }
                     )
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    Log.w(TAG, "Failed decoding cover bitmap from $path", e)
                 }.getOrNull()
-                if (decoded != null) {
-                    cachedCoverPath = path
-                    cachedCoverBitmap = decoded
-                    return decoded
+            }
+            if (decoded != null) {
+                cachedCoverBitmap?.let { old ->
+                    if (old !== decoded) runCatching { old.recycle() }
                 }
+                cachedCoverPath = path
+                cachedCoverBitmap = decoded
+                return decoded
             }
         }
 
@@ -805,10 +854,15 @@ class PlaybackForegroundService : Service() {
                 )
             }
             canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+            cachedCoverBitmap?.let { old ->
+                if (old !== bmp) runCatching { old.recycle() }
+            }
             cachedCoverPath = null
             cachedGradient = state.coverGradient
             cachedCoverBitmap = bmp
             bmp
+        }.onFailure { e ->
+            Log.w(TAG, "Failed generating gradient cover bitmap", e)
         }.getOrNull()
     }
 }

@@ -255,7 +255,8 @@ fun ExpandedAudioControllerBar(
     onTocClick: () -> Unit,
     onBookmarkClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isLandscape: Boolean = false
+    isLandscape: Boolean = false,
+    onOpenVoicePicker: (() -> Unit)? = null
 ) {
     var isVoiceDropdownExpanded by remember { mutableStateOf(false) }
     var lowerControlsHeightPx by remember { mutableIntStateOf(0) }
@@ -436,7 +437,13 @@ fun ExpandedAudioControllerBar(
                             enabled = !isCollapsed,
                             height = 32.dp,
                             fontSizeSp = 11f,
-                            onExpandChange = { isVoiceDropdownExpanded = it },
+                            onExpandChange = { expand ->
+                                if (expand && onOpenVoicePicker != null) {
+                                    onOpenVoicePicker()
+                                } else {
+                                    isVoiceDropdownExpanded = expand
+                                }
+                            },
                             onSelectVoice = onSelectVoice,
                             modifier = Modifier.widthIn(
                                 min = 76.dp,
@@ -667,7 +674,13 @@ fun ExpandedAudioControllerBar(
                             enabled = !isCollapsed,
                             height = 34.dp,
                             fontSizeSp = 12f,
-                            onExpandChange = { isVoiceDropdownExpanded = it },
+                            onExpandChange = { expand ->
+                                if (expand && onOpenVoicePicker != null) {
+                                    onOpenVoicePicker()
+                                } else {
+                                    isVoiceDropdownExpanded = expand
+                                }
+                            },
                             onSelectVoice = onSelectVoice,
                             modifier = Modifier.weight(1f),
                             selectorWidthModifier = Modifier.fillMaxWidth().widthIn(max = 200.dp)
@@ -860,7 +873,7 @@ private fun VoiceSelectorControl(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = voiceName,
+                    text = voiceName.removeSuffix(" (VieNeu)"),
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontSize = fontSizeSp.sp,
                         fontWeight = FontWeight.Medium

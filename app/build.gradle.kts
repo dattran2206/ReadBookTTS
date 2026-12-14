@@ -52,15 +52,24 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            pickFirsts += "**/libonnxruntime.so"
+        }
     }
 
     androidResources {
-        noCompress += listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")
+        noCompress += listOf("mp3", "wav", "ogg", "m4a", "aac", "flac", "gzbin")
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
 dependencies {
-    implementation(files("libs/sherpa-onnx-1.12.23.aar"))
+    implementation(files("libs/sherpa-onnx-1.13.2.aar"))
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
+    implementation("org.apache.commons:commons-compress:1.26.2")
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -81,4 +90,6 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

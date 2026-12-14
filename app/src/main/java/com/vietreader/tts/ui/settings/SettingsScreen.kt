@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
@@ -44,6 +46,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -55,13 +59,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,13 +85,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.SettingsSheetType
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.ui.components.AppBottomTab
 import com.vietreader.tts.ui.components.AudioControllerBar
 import com.vietreader.tts.ui.components.BackupRestoreSheetContent
@@ -127,12 +128,11 @@ fun SettingsRoute(
     onNavigateToVoices: () -> Unit = {},
     onNavigateToTab: (AppBottomTab) -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val isCloudSyncing by viewModel.isCloudSyncing.collectAsState()
-    val cloudSyncMessage by viewModel.cloudSyncMessage.collectAsState()
-    val pendingConsentIntent by viewModel.pendingConsentIntent.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val cloudSyncMessage by viewModel.cloudSyncMessage.collectAsStateWithLifecycle()
+    val pendingConsentIntent by viewModel.pendingConsentIntent.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
 
     var googleAccount by remember { mutableStateOf(viewModel.getGoogleSignedInAccount()) }
 
@@ -180,20 +180,11 @@ fun SettingsRoute(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch(Dispatchers.IO) {
-                val res = runCatching {
-                    val json = viewModel.exportBackupJsonAsync()
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(json.toByteArray(Charsets.UTF_8))
-                        output.flush()
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    res.onSuccess {
-                        Toast.makeText(context, "Xuất tệp sao lưu thành công!", Toast.LENGTH_LONG).show()
-                    }.onFailure { e ->
-                        Toast.makeText(context, "Lỗi sao lưu: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
+            viewModel.exportBackupToUri(context, uri) { result ->
+                result.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(context, "Lỗi sao lưu: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -203,23 +194,11 @@ fun SettingsRoute(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch(Dispatchers.IO) {
-                val readResult = runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).readText()
-                    }.orEmpty()
-                    viewModel.restoreBackupFromJsonAsync(json)
-                }
-                withContext(Dispatchers.Main) {
-                    readResult.onSuccess { result ->
-                        result.onSuccess { msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "Lỗi khôi phục: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                        }
-                    }.onFailure { e ->
-                        Toast.makeText(context, "Không thể đọc tệp: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
+            viewModel.importBackupFromUri(context, uri) { result ->
+                result.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(context, "Lỗi khôi phục: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -239,6 +218,7 @@ fun SettingsRoute(
         onDismissSheet = viewModel::onDismissSheet,
         onUpdateAppearance = viewModel::onUpdateAppearance,
         onUpdateAudioPlayback = viewModel::onUpdateAudioPlayback,
+        onClearVieNeuCache = viewModel::onClearVieNeuCache,
         onUpdateReadingSpeed = viewModel::onUpdateReadingSpeed,
         onAddPronunciationRule = viewModel::onAddPronunciationRule,
         onDeletePronunciationRule = viewModel::onDeletePronunciationRule,
@@ -302,13 +282,14 @@ fun SettingsScreen(
     onOpenSheet: (SettingsSheetType) -> Unit,
     onDismissSheet: () -> Unit,
     onUpdateAppearance: (ReadingThemeMode, Int) -> Unit,
-    onUpdateAudioPlayback: (Boolean, Boolean) -> Unit,
+    onUpdateAudioPlayback: (Boolean, Boolean, VieNeuCacheRetentionPolicy) -> Unit,
     onUpdateReadingSpeed: (Float) -> Unit,
     onOfflineStorageClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onMiniPlayerClick: () -> Unit,
     onTabSelected: (AppBottomTab) -> Unit,
     modifier: Modifier = Modifier,
+    onClearVieNeuCache: () -> Unit = {},
     onUpdateDefaultSleepTimer: (Int) -> Unit = {},
     onUpdateReadingReminder: (Boolean, Int, Int, Set<Int>) -> Unit = { _, _, _, _ -> },
     onUpdateProfile: (String, String) -> Unit = { _, _ -> },
@@ -338,7 +319,7 @@ fun SettingsScreen(
         },
         bottomBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (uiState.playbackState != null) {
+                if (uiState.playbackState != null && uiState.playbackState.bookId.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -503,6 +484,10 @@ fun SettingsScreen(
                     AudioPlaybackSheetContent(
                         initialAutoScroll = settings.autoScrollEnabled,
                         initialStopAtChapterEnd = settings.stopAtEndOfChapter,
+                        initialVieNeuCachePolicy = settings.vieNeuCachePolicy,
+                        vieNeuCacheSizeLabel = uiState.vieNeuCacheSizeLabel,
+                        isClearingVieNeuCache = uiState.isClearingVieNeuCache,
+                        onClearVieNeuCache = onClearVieNeuCache,
                         onApply = onUpdateAudioPlayback,
                         onClose = onDismissSheet
                     )
@@ -1413,22 +1398,28 @@ private fun SpeedAndPronunciationSheetContent(
 private fun AudioPlaybackSheetContent(
     initialAutoScroll: Boolean,
     initialStopAtChapterEnd: Boolean,
-    onApply: (Boolean, Boolean) -> Unit,
+    initialVieNeuCachePolicy: VieNeuCacheRetentionPolicy,
+    vieNeuCacheSizeLabel: String,
+    isClearingVieNeuCache: Boolean,
+    onClearVieNeuCache: () -> Unit,
+    onApply: (Boolean, Boolean, VieNeuCacheRetentionPolicy) -> Unit,
     onClose: () -> Unit
 ) {
     var autoScroll by remember(initialAutoScroll) { mutableStateOf(initialAutoScroll) }
     var stopAtChapterEnd by remember(initialStopAtChapterEnd) { mutableStateOf(initialStopAtChapterEnd) }
+    var selectedPolicy by remember(initialVieNeuCachePolicy) { mutableStateOf(initialVieNeuCachePolicy) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         SheetHeader(
             title = "Cài đặt phát âm thanh",
-            subtitle = "Tùy chỉnh hành vi tự động cuộn và chuyển chương",
+            subtitle = "Tùy chỉnh hành vi cuộn, chuyển chương và bộ nhớ đệm VieNeu",
             onClose = onClose
         )
 
@@ -1494,12 +1485,126 @@ private fun AudioPlaybackSheetContent(
             )
         }
 
+        HorizontalDivider(color = SurfaceContainer)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Bộ nhớ đệm giọng VieNeu",
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = OnSurface
+            )
+
+            VieNeuCacheRetentionPolicy.entries.forEach { policy ->
+                val isSelected = selectedPolicy == policy
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { selectedPolicy = policy },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) Primary.copy(alpha = 0.08f) else SurfaceContainerLow,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) Primary.copy(alpha = 0.45f) else OutlineVariant.copy(alpha = 0.4f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = { selectedPolicy = policy },
+                            colors = RadioButtonDefaults.colors(selectedColor = Primary),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = policy.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = OnSurface
+                            )
+                            Text(
+                                text = policy.description,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = OnSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = SurfaceContainerLow,
+                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Dung lượng cache hiện tại",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = OnSurface
+                        )
+                        Text(
+                            text = "Đang dùng: $vieNeuCacheSizeLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = OnSurfaceVariant
+                        )
+                    }
+
+                    val canClear = !isClearingVieNeuCache && vieNeuCacheSizeLabel != "0 MB"
+                    val errorTint = MaterialTheme.colorScheme.error
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = canClear, onClick = onClearVieNeuCache),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (canClear) errorTint.copy(alpha = 0.12f) else SurfaceContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (canClear) errorTint.copy(alpha = 0.35f) else OutlineVariant.copy(alpha = 0.3f)
+                        )
+                    ) {
+                        Text(
+                            text = if (isClearingVieNeuCache) "Đang xóa..." else "Xóa cache",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (canClear) errorTint else OnSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
                 .clip(CircleShape)
-                .clickable { onApply(autoScroll, stopAtChapterEnd) },
+                .clickable { onApply(autoScroll, stopAtChapterEnd, selectedPolicy) },
             shape = CircleShape,
             color = Primary
         ) {
@@ -1671,7 +1776,7 @@ private fun SettingsScreenPreview() {
             onOpenSheet = {},
             onDismissSheet = {},
             onUpdateAppearance = { _, _ -> },
-            onUpdateAudioPlayback = { _, _ -> },
+            onUpdateAudioPlayback = { _, _, _ -> },
             onUpdateReadingSpeed = {},
             onOfflineStorageClick = {},
             onTogglePlayPause = {},

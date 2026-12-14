@@ -9,6 +9,8 @@ import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.LibraryFilter
 import com.vietreader.tts.domain.model.LibrarySortOption
 import com.vietreader.tts.domain.model.LibraryViewMode
+import com.vietreader.tts.domain.model.distinctForMiniPlayer
+import com.vietreader.tts.domain.model.forMiniPlayer
 import com.vietreader.tts.domain.repository.BookRepository
 import com.vietreader.tts.domain.usecase.GetLibraryBooksUseCase
 import com.vietreader.tts.ui.components.AppBottomTab
@@ -41,7 +43,7 @@ class LibraryViewModel(
 
     val uiState: StateFlow<LibraryUiState> = combine(
         repository.books,
-        repository.playbackState,
+        repository.playbackState.distinctForMiniPlayer(),
         controlState
     ) { books, playbackState, controls ->
         val filteredBooks = getLibraryBooksUseCase(
@@ -71,7 +73,7 @@ class LibraryViewModel(
         initialValue = LibraryUiState(
             allBooksCount = repository.books.value.size,
             displayedBooks = repository.books.value,
-            playbackState = repository.playbackState.value
+            playbackState = repository.playbackState.value?.forMiniPlayer()
         )
     )
 

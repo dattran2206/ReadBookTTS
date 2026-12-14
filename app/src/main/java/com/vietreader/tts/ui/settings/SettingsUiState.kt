@@ -15,5 +15,7 @@ data class SettingsUiState(
     val playbackState: PlaybackState? = null,
     val booksCount: Int = 0,
     val bookmarksCount: Int = 0,
-    val rulesCount: Int = 0
+    val rulesCount: Int = 0,
+    val vieNeuCacheSizeLabel: String = "0 MB",
+    val isClearingVieNeuCache: Boolean = false
 )

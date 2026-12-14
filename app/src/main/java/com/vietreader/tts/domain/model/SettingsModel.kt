@@ -24,6 +24,33 @@ enum class ReadingThemeMode(
     )
 }
 
+enum class VieNeuCacheRetentionPolicy(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    DELETE_AFTER_CHAPTER(
+        id = "delete_after",
+        label = "Xóa ngay khi xong chương",
+        description = "Siêu nhẹ (~25–35 MB), chỉ giữ chương đang nghe"
+    ),
+    KEEP_PREVIOUS_ONE(
+        id = "keep_prev_one",
+        label = "Giữ 1 chương gần nhất",
+        description = "Mặc định (~50–70 MB), lùi 1 chương phát tức thì"
+    ),
+    KEEP_LRU_250MB(
+        id = "keep_lru_250mb",
+        label = "Giữ nhiều chương (tối đa 250 MB)",
+        description = "Tiện nghe lại nhiều chương cũ"
+    );
+
+    companion object {
+        fun fromId(id: String?): VieNeuCacheRetentionPolicy =
+            entries.firstOrNull { it.id == id } ?: KEEP_PREVIOUS_ONE
+    }
+}
+
 enum class SettingsSheetType {
     NONE,
     APPEARANCE_AND_FONT,
@@ -61,6 +88,7 @@ data class AppSettings(
     val highlightLevel: HighlightLevel = HighlightLevel.SENTENCE,
     val backupAccountEmail: String = "",
     val lastBackupTimestamp: Long = 0L,
+    val vieNeuCachePolicy: VieNeuCacheRetentionPolicy = VieNeuCacheRetentionPolicy.KEEP_PREVIOUS_ONE,
     val appVersion: String = "1.2.0"
 ) {
     val appearanceSummary: String

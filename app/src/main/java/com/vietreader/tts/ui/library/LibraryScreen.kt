@@ -27,9 +27,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +65,7 @@ fun LibraryRoute(
     onNavigateToAddBook: () -> Unit = {},
     onNavigateToTab: (AppBottomTab) -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val epubPickerLauncher = rememberLauncherForActivityResult(
@@ -326,7 +326,7 @@ fun LibraryScreen(
             }
 
             // Floating Mini Player fixed above the bottom navigation bar (fixed bottom-16 px-4 pb-2)
-            uiState.playbackState?.let { playback ->
+            uiState.playbackState?.takeIf { it.bookId.isNotBlank() }?.let { playback ->
                 AudioControllerBar(
                     playbackState = playback,
                     onTogglePlayPause = onTogglePlayPause,
@@ -354,8 +354,8 @@ fun LibraryScreen(
 
 @Composable
 private fun EmptyLibraryPlaceholder(
-    isLibraryCompletelyEmpty: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLibraryCompletelyEmpty: Boolean = false
 ) {
     Column(
         modifier = modifier.padding(32.dp),

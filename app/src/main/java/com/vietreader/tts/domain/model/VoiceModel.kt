@@ -8,6 +8,11 @@ enum class VoiceGroup(
     val subtitle: String,
     val badgeText: String
 ) {
+    VIENEU_BILINGUAL(
+        title = "VieNeu-TTS v3 • Song ngữ Việt–Anh",
+        subtitle = "Tải 1 gói chung (~260 MB) mở khóa 25 giọng Bắc/Trung/Nam • 48 kHz • Đọc tiếng Anh chuẩn bản xứ",
+        badgeText = "Song ngữ 48kHz"
+    ),
     SYSTEM(
         title = "Giọng hệ thống",
         subtitle = "Dữ liệu trực tiếp từ Text-to-Speech trên thiết bị",
@@ -17,6 +22,11 @@ enum class VoiceGroup(
         title = "Giọng AI chất lượng cao",
         subtitle = "Cần máy từ 4 GB RAM • Chạy ngoại tuyến sau khi tải",
         badgeText = "Chất lượng cao"
+    ),
+    ENGLISH_HELPER(
+        title = "Hỗ trợ đọc Tiếng Anh",
+        subtitle = "Tự động đọc chuẩn bản xứ các cụm/câu tiếng Anh dài (≥ 4 từ) • Tùy chọn",
+        badgeText = "Bổ trợ"
     )
 }
 
@@ -34,7 +44,29 @@ enum class VoiceDownloadFilter(val label: String) {
 }
 
 enum class VoiceRegionFilter(val label: String) {
-    ALL("Tất cả")
+    ALL("Tất cả vùng"),
+    NORTH("Miền Bắc"),
+    CENTER("Miền Trung"),
+    SOUTH("Miền Nam")
+}
+
+enum class VoiceCategoryFilter(val label: String) {
+    ALL("Tất cả"),
+    VIENEU("VieNeu Song ngữ"),
+    AI_STANDARD("AI Tiêu chuẩn"),
+    SYSTEM("Hệ thống")
+}
+
+enum class VoiceGenderFilter(val label: String) {
+    ALL("Nam & Nữ"),
+    FEMALE("Giọng Nữ"),
+    MALE("Giọng Nam")
+}
+
+enum class AiVoiceEngineType {
+    VIENEU_V3_TURBO,
+    PIPER_VITS,
+    KITTEN_EN
 }
 
 @Immutable
@@ -53,10 +85,24 @@ data class VoiceItem(
     val systemVoiceName: String? = null,
     val qualityLabel: String = "Chất lượng cao",
     val modelDownloadUrl: String? = null,
-    val expectedMinBytes: Long = 50_000_000L
+    val expectedMinBytes: Long = 50_000_000L,
+    val engineType: AiVoiceEngineType = AiVoiceEngineType.PIPER_VITS,
+    val sharedPackageId: String? = null,
+    val speakerId: Int = 0,
+    val languageCode: String = "vi",
+    val defaultLengthScale: Float = 1.0f,
+    val presetVoiceKey: String? = null
 ) {
     val isAiVoice: Boolean
-        get() = group == VoiceGroup.AI_HIGH_QUALITY
+        get() = group == VoiceGroup.VIENEU_BILINGUAL ||
+            group == VoiceGroup.AI_HIGH_QUALITY ||
+            group == VoiceGroup.ENGLISH_HELPER
+
+    val isSelectablePrimaryVoice: Boolean
+        get() = group != VoiceGroup.ENGLISH_HELPER
+
+    val storageKey: String
+        get() = sharedPackageId ?: id
 
     val metaLine: String
         get() = if (isAiVoice) {
@@ -116,7 +162,187 @@ object VoiceCatalog {
 
     const val SHARED_TOKENS_URL = "$HF_SHERPA_BASE_URL/tokens.txt"
 
+    const val CAKE_PIPER_V3_PACKAGE_ID = "cake_piper_v3"
+    const val CAKE_PIPER_V3_URL =
+        "https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39/resolve/main/vi_VN-csa-voice-piper-v3-medium.onnx"
+    const val CAKE_PIPER_V3_MIN_BYTES = 70_000_000L
+    const val CAKE_PIPER_V3_EXPECTED_BYTES = 77_100_991L
+
+    const val KITTEN_EN_VOICE_ID = "ai_en_kitten_nano"
+    const val KITTEN_EN_PACKAGE_ID = "kitten_nano_en_v0_8_int8"
+    const val KITTEN_EN_ARCHIVE_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kitten-nano-en-v0_8-int8.tar.bz2"
+    const val KITTEN_EN_MIN_ARCHIVE_BYTES = 26_000_000L
+    const val KITTEN_EN_EXPECTED_ARCHIVE_BYTES = 31_220_690L
+
+    const val VIENEU_V3_TURBO_PACKAGE_ID = "vieneu_v3_turbo_int8"
+    const val VIENEU_V3_HF_BASE =
+        "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/main/onnx_int8"
+    const val VIENEU_CODEC_HF_BASE =
+        "https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX/resolve/main"
+    const val VIENEU_SEA_G2P_URL =
+        "https://github.com/pnnbao97/sea-g2p/releases/download/v0.11.0/sea_g2p.bin"
+    const val VIENEU_PACKAGE_SIZE_MB = 260
+    const val VIENEU_MIN_PACKAGE_BYTES = 250_000_000L
+
+    private fun vieNeuVoice(
+        idSuffix: String,
+        initials: String,
+        presetKey: String,
+        region: String,
+        gender: String,
+        styleLabel: String,
+        speakerIdx: Int
+    ): VoiceItem = VoiceItem(
+        id = "ai_vieneu_$idSuffix",
+        initials = initials,
+        name = "$presetKey (VieNeu)",
+        group = VoiceGroup.VIENEU_BILINGUAL,
+        region = region,
+        gender = gender,
+        sizeMb = VIENEU_PACKAGE_SIZE_MB,
+        installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+        downloadProgressPercent = 0,
+        isDefault = false,
+        qualityLabel = "VieNeu v3 • $region • $styleLabel",
+        modelDownloadUrl = "$VIENEU_V3_HF_BASE/vieneu_backbone_shared.data",
+        expectedMinBytes = VIENEU_MIN_PACKAGE_BYTES,
+        engineType = AiVoiceEngineType.VIENEU_V3_TURBO,
+        sharedPackageId = VIENEU_V3_TURBO_PACKAGE_ID,
+        speakerId = speakerIdx,
+        languageCode = "vi-en",
+        defaultLengthScale = 1.0f,
+        presetVoiceKey = presetKey
+    )
+
     val defaultAiVoiceItems: List<VoiceItem> = listOf(
+        // Featured 1..10 VieNeu-TTS v3 Turbo preset voices
+        vieNeuVoice("adam_bua", "AB", "Adam bựa", "Miền Bắc", "Nam", "Tự nhiên", 0),
+        vieNeuVoice("truc_ly", "TL", "Trúc Ly", "Miền Bắc", "Nữ", "Tự nhiên", 1),
+        vieNeuVoice("thien_minh", "TM", "Thiện Minh", "Miền Bắc", "Nam", "Kể chuyện", 2),
+        vieNeuVoice("mai_anh", "MA", "Mai Anh", "Miền Bắc", "Nữ", "Tin tức", 3),
+        vieNeuVoice("hai_dang", "HĐ", "Hải Đăng", "Miền Bắc", "Nam", "Tự nhiên", 4),
+        vieNeuVoice("thuy_dung", "TD", "Thùy Dung", "Miền Nam", "Nữ", "Tin tức", 5),
+        vieNeuVoice("thien_tam_duc", "TĐ", "Thiền Tâm Đức", "Miền Bắc", "Nam", "Kể chuyện", 6),
+        vieNeuVoice("ngoc_huyen", "NH", "Ngọc Huyền", "Miền Bắc", "Nữ", "Tự nhiên", 7),
+        vieNeuVoice("quang_son", "QS", "Quang Sơn", "Miền Trung", "Nam", "Tự nhiên", 8),
+        vieNeuVoice("ngoc_tran", "NT", "Ngọc Trân", "Miền Trung", "Nữ", "Tự nhiên", 9),
+        // Remaining 15 VieNeu-TTS v3 Turbo preset voices
+        vieNeuVoice("adam", "AD", "Adam", "Miền Nam", "Nam", "Tự nhiên", 10),
+        vieNeuVoice("kim_thanh", "KT", "Kim Thanh", "Miền Nam", "Nữ", "Đọc truyện", 11),
+        vieNeuVoice("minh_triet", "MT", "Minh Triết", "Miền Nam", "Nam", "Tin tức", 12),
+        vieNeuVoice("minh_duc", "MĐ", "Minh Đức", "Miền Bắc", "Nam", "Tin tức", 13),
+        vieNeuVoice("my_duyen", "MD", "Mỹ Duyên", "Miền Nam", "Nữ", "Đọc truyện", 14),
+        vieNeuVoice("ngoc_linh", "NL", "Ngọc Linh", "Miền Bắc", "Nữ", "Kể chuyện", 15),
+        vieNeuVoice("pham_tuyen", "PT", "Phạm Tuyên", "Miền Bắc", "Nam", "Tự nhiên", 16),
+        vieNeuVoice("quoc_tuan", "QT", "Quốc Tuấn", "Miền Bắc", "Nam", "Tự nhiên", 17),
+        vieNeuVoice("quynh_anh", "QA", "Quỳnh Anh", "Miền Bắc", "Nữ", "Đọc truyện", 18),
+        vieNeuVoice("thanh_binh", "TB", "Thanh Bình", "Miền Bắc", "Nam", "Kể chuyện", 19),
+        vieNeuVoice("thai_son", "TS", "Thái Sơn", "Miền Nam", "Nam", "Kể chuyện", 20),
+        vieNeuVoice("thuc_doan", "TĐ", "Thục Đoan", "Miền Nam", "Nữ", "Kể chuyện", 21),
+        vieNeuVoice("xuan_vinh", "XV", "Xuân Vĩnh", "Miền Bắc", "Nam", "Tự nhiên", 22),
+        vieNeuVoice("doan_trang", "ĐT", "Đoan Trang", "Miền Bắc", "Nữ", "Tự nhiên", 23),
+        vieNeuVoice("duc_tri", "ĐT", "Đức Trí", "Miền Nam", "Nam", "Đọc truyện", 24),
+        VoiceItem(
+            id = "ai_cake_ngoclan",
+            initials = "NL",
+            name = "Ngọc Lan",
+            group = VoiceGroup.AI_HIGH_QUALITY,
+            region = "Miền Bắc",
+            gender = "Nữ",
+            sizeMb = 74,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Piper v3 • Miền Bắc",
+            modelDownloadUrl = CAKE_PIPER_V3_URL,
+            expectedMinBytes = CAKE_PIPER_V3_MIN_BYTES,
+            engineType = AiVoiceEngineType.PIPER_VITS,
+            sharedPackageId = CAKE_PIPER_V3_PACKAGE_ID,
+            speakerId = 0,
+            languageCode = "vi",
+            defaultLengthScale = 1.0f
+        ),
+        VoiceItem(
+            id = "ai_cake_minhanh",
+            initials = "MA",
+            name = "Minh Anh",
+            group = VoiceGroup.AI_HIGH_QUALITY,
+            region = "Miền Bắc",
+            gender = "Nữ",
+            sizeMb = 74,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Piper v3 • Miền Bắc",
+            modelDownloadUrl = CAKE_PIPER_V3_URL,
+            expectedMinBytes = CAKE_PIPER_V3_MIN_BYTES,
+            engineType = AiVoiceEngineType.PIPER_VITS,
+            sharedPackageId = CAKE_PIPER_V3_PACKAGE_ID,
+            speakerId = 1,
+            languageCode = "vi",
+            defaultLengthScale = 1.2f
+        ),
+        VoiceItem(
+            id = "ai_cake_quanghuy",
+            initials = "QH",
+            name = "Quang Huy",
+            group = VoiceGroup.AI_HIGH_QUALITY,
+            region = "Miền Bắc",
+            gender = "Nam",
+            sizeMb = 74,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Piper v3 • Miền Bắc",
+            modelDownloadUrl = CAKE_PIPER_V3_URL,
+            expectedMinBytes = CAKE_PIPER_V3_MIN_BYTES,
+            engineType = AiVoiceEngineType.PIPER_VITS,
+            sharedPackageId = CAKE_PIPER_V3_PACKAGE_ID,
+            speakerId = 2,
+            languageCode = "vi",
+            defaultLengthScale = 1.2f
+        ),
+        VoiceItem(
+            id = "ai_cake_thuha",
+            initials = "TH",
+            name = "Thu Hà",
+            group = VoiceGroup.AI_HIGH_QUALITY,
+            region = "Miền Bắc",
+            gender = "Nữ",
+            sizeMb = 74,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Piper v3 • Miền Bắc",
+            modelDownloadUrl = CAKE_PIPER_V3_URL,
+            expectedMinBytes = CAKE_PIPER_V3_MIN_BYTES,
+            engineType = AiVoiceEngineType.PIPER_VITS,
+            sharedPackageId = CAKE_PIPER_V3_PACKAGE_ID,
+            speakerId = 3,
+            languageCode = "vi",
+            defaultLengthScale = 1.2f
+        ),
+        VoiceItem(
+            id = "ai_cake_yennhi",
+            initials = "YN",
+            name = "Yến Nhi",
+            group = VoiceGroup.AI_HIGH_QUALITY,
+            region = "Miền Nam",
+            gender = "Nữ",
+            sizeMb = 74,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Piper v3 • Miền Nam",
+            modelDownloadUrl = CAKE_PIPER_V3_URL,
+            expectedMinBytes = CAKE_PIPER_V3_MIN_BYTES,
+            engineType = AiVoiceEngineType.PIPER_VITS,
+            sharedPackageId = CAKE_PIPER_V3_PACKAGE_ID,
+            speakerId = 4,
+            languageCode = "vi",
+            defaultLengthScale = 1.0f
+        ),
         VoiceItem(
             id = "ai_ngocngan",
             initials = "NN",
@@ -326,6 +552,25 @@ object VoiceCatalog {
             isDefault = false,
             qualityLabel = "Chất lượng cao",
             modelDownloadUrl = "$HF_SHERPA_BASE_URL/vietthao3886.onnx"
+        ),
+        VoiceItem(
+            id = KITTEN_EN_VOICE_ID,
+            initials = "EN",
+            name = "KittenTTS English (Bổ trợ)",
+            group = VoiceGroup.ENGLISH_HELPER,
+            region = "Tiếng Anh",
+            gender = "Đa giọng",
+            sizeMb = 30,
+            installStatus = VoiceInstallStatus.NOT_DOWNLOADED,
+            downloadProgressPercent = 0,
+            isDefault = false,
+            qualityLabel = "Đọc câu tiếng Anh dài",
+            modelDownloadUrl = KITTEN_EN_ARCHIVE_URL,
+            expectedMinBytes = KITTEN_EN_MIN_ARCHIVE_BYTES,
+            engineType = AiVoiceEngineType.KITTEN_EN,
+            sharedPackageId = KITTEN_EN_PACKAGE_ID,
+            speakerId = 0,
+            languageCode = "en"
         )
     )
 
@@ -443,7 +688,9 @@ object VoiceCatalog {
         val allItems = systemMapped + aiMapped
         val validDefaultId = activeDefaultId?.takeIf { id ->
             allItems.any {
-                it.id == id && (it.group == VoiceGroup.SYSTEM || it.id in installedAiVoiceIds)
+                it.id == id &&
+                    it.isSelectablePrimaryVoice &&
+                    (it.group == VoiceGroup.SYSTEM || it.id in installedAiVoiceIds)
             }
         } ?: systemMapped.firstOrNull()?.id ?: "sys_gft"
 

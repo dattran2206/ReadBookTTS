@@ -33,8 +33,6 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DownloadDone
-import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -50,9 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +76,7 @@ import com.vietreader.tts.domain.model.ReaderMode
 import com.vietreader.tts.domain.model.VoiceOption
 import com.vietreader.tts.ui.components.BookCoverBackdrop
 import com.vietreader.tts.ui.components.BookDetailTopBar
+import com.vietreader.tts.ui.components.VoicePickerSheetContent
 import com.vietreader.tts.ui.theme.Background
 import com.vietreader.tts.ui.theme.HeadlineSerifFamily
 import com.vietreader.tts.ui.theme.OnPrimary
@@ -114,7 +113,7 @@ fun BookDetailRoute(
         }
     }
 
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     BookDetailScreen(
         uiState = uiState,
@@ -144,7 +143,6 @@ fun BookDetailRoute(
         onOpenVoiceSheet = viewModel::onOpenVoiceSheet,
         onDismissVoiceSheet = viewModel::onDismissVoiceSheet,
         onSelectVoiceOption = viewModel::onSelectVoiceOption,
-        onDownloadAllClick = viewModel::onDownloadAllClick,
         onNavigateToVoiceManagement = onNavigateToVoiceManagement,
         onNavigateToSettings = onNavigateToSettings
     )
@@ -162,7 +160,6 @@ fun BookDetailScreen(
     onOpenVoiceSheet: () -> Unit,
     onDismissVoiceSheet: () -> Unit,
     onSelectVoiceOption: (VoiceOption) -> Unit,
-    onDownloadAllClick: () -> Unit,
     modifier: Modifier = Modifier,
     onDeleteBook: () -> Unit = {},
     onDeleteBookmark: (String) -> Unit = {},
@@ -302,9 +299,7 @@ fun BookDetailScreen(
                     item {
                         ChapterListHeader(
                             totalChaptersCount = book.totalChaptersCount,
-                            voiceName = book.voiceName,
-                            isAllDownloaded = uiState.isAllChaptersDownloaded,
-                            onDownloadAllClick = onDownloadAllClick
+                            voiceName = book.voiceName
                         )
                     }
 
@@ -377,10 +372,10 @@ fun BookDetailScreen(
             containerColor = SurfaceContainerLowest,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
-            VoiceSelectionSheetContent(
-                voiceOptions = uiState.voiceOptions,
+            VoicePickerSheetContent(
+                voiceItems = uiState.voiceItems,
                 selectedVoiceName = book.voiceName,
-                onSelectVoice = onSelectVoiceOption,
+                onSelectVoice = { item -> onSelectVoiceOption(item.toVoiceOption()) },
                 onManageAllVoicesClick = {
                     onDismissVoiceSheet()
                     onNavigateToVoiceManagement()
@@ -869,16 +864,14 @@ private fun BookDetailTabsRow(
 @Composable
 private fun ChapterListHeader(
     totalChaptersCount: Int,
-    voiceName: String,
-    isAllDownloaded: Boolean,
-    onDownloadAllClick: () -> Unit
+    voiceName: String
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .padding(top = 16.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -889,39 +882,15 @@ private fun ChapterListHeader(
             ),
             color = OnSurfaceVariant
         )
-
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onDownloadAllClick)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (isAllDownloaded) Icons.Outlined.DownloadDone else Icons.Outlined.DownloadForOffline,
-                contentDescription = null,
-                tint = if (isAllDownloaded) Tertiary else Primary,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = if (isAllDownloaded) "Đã tải ngoại tuyến" else "Tải toàn bộ",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = if (isAllDownloaded) Tertiary else Primary
-            )
-        }
     }
 }
 
 @Composable
 private fun ChapterItemCard(
     chapter: BookChapter,
-    isCurrent: Boolean = false,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCurrent: Boolean = false
 ) {
     val isPlaying = isCurrent || chapter.status == ChapterStatus.PLAYING
     val isCompleted = !isPlaying && chapter.status == ChapterStatus.COMPLETED
@@ -1357,166 +1326,6 @@ private fun BookInfoRow(
     }
 }
 
-@Composable
-private fun VoiceSelectionSheetContent(
-    voiceOptions: List<VoiceOption>,
-    selectedVoiceName: String,
-    onSelectVoice: (VoiceOption) -> Unit,
-    onManageAllVoicesClick: () -> Unit,
-    onClose: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Chọn giọng đọc",
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontFamily = HeadlineSerifFamily,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = OnSurface
-            )
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Đóng",
-                    tint = OnSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        voiceOptions.forEach { option ->
-            val isSelected = option.name == selectedVoiceName
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectVoice(option) },
-                shape = RoundedCornerShape(14.dp),
-                color = if (isSelected) PrimaryFixed.copy(alpha = 0.3f) else SurfaceContainerLow,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isSelected) Primary.copy(alpha = 0.4f) else OutlineVariant.copy(alpha = 0.25f)
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) Primary else SurfaceContainerHigh),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (option.isAiVoice) {
-                                    Icons.Outlined.AutoAwesome
-                                } else {
-                                    Icons.Outlined.RecordVoiceOver
-                                },
-                                contentDescription = null,
-                                tint = if (isSelected) OnPrimary else OnSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Column {
-                            Text(
-                                text = option.name,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = if (isSelected) Primary else OnSurface
-                            )
-                            Text(
-                                text = option.description,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp
-                                ),
-                                color = OnSurfaceVariant
-                            )
-                        }
-                    }
-
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = "Đang chọn",
-                            tint = Primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp)
-                .height(44.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onManageAllVoicesClick),
-            shape = CircleShape,
-            color = SurfaceContainerHigh
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.RecordVoiceOver,
-                    contentDescription = null,
-                    tint = Primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Quản lý & tải thêm giọng đọc",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = Primary
-                )
-            }
-        }
-    }
-}
-
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun BookDetailScreenPreview() {
@@ -1530,8 +1339,7 @@ private fun BookDetailScreenPreview() {
             onChapterClick = {},
             onOpenVoiceSheet = {},
             onDismissVoiceSheet = {},
-            onSelectVoiceOption = {},
-            onDownloadAllClick = {}
+            onSelectVoiceOption = {}
         )
     }
 }

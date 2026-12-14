@@ -1,29 +1,40 @@
 package com.vietreader.tts.data.parser
 
+import android.content.Context
+import android.util.Log
+import java.io.BufferedInputStream
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
+import java.util.zip.GZIPInputStream
 
 /**
  * High-performance English-to-Vietnamese Phonetic Normalizer.
  *
- * Converts common English words, technical IT/Deep Learning terminology,
- * abbreviations, and popular novel names (e.g. Harry Potter) into natural
- * Vietnamese phonetic equivalents for smooth, fluent TTS pronunciation.
- *
- * Features:
- * - Applied exclusively to the audio synthesis pipeline (TTS speech output),
- *   leaving on-screen text 100% authentic and unaltered.
- * - Multi-word phrases are prioritized and matched first.
- * - Uses Unicode lookaround boundaries `(?<!\w)...\b` or `(?<!\w)...(?!\w)`
- *   so that terms ending in symbols (C++, C#, etc.) or preceding punctuation match reliably.
- * - Tricky acronyms that collide with common Vietnamese words (like "AI" vs "ai",
- *   "IT" vs "it", "UI", "OS", "GAN") are strictly case-sensitive.
- * - Micro-second execution time with pre-compiled regex patterns.
+ * Combines:
+ * 1. Curated high-priority rules for multi-word AI/IT phrases, acronyms, and novel names.
+ * 2. Compressed CMUdict (~125,000+ English words) + [ArpabetToVietnameseMapper] +
+ *    [EnglishSegmentDetector] for automatic, context-safe phonetic conversion of arbitrary
+ *    English words embedded in Vietnamese sentences.
  */
 object EnglishPhoneticNormalizer {
 
+    private const val TAG = "EnglishNormalizer"
+    private const val CMUDICT_ASSET_NAME = "cmudict_en.gzbin"
+    private const val MAX_PHONETIC_CACHE_SIZE = 4096
+
+    @Volatile
+    private var cmuDict: Map<String, String> = emptyMap()
+    private val loadLock = Any()
+    private val phoneticCache = ConcurrentHashMap<String, String>()
+    private val camelSplitRegex = Regex("(?<=[a-z])(?=[A-Z])")
+    private val asciiAlphaWordRegex = Regex("^[A-Za-z][A-Za-z']*$")
+
     private data class PhoneticReplacement(
         val pattern: Pattern,
-        val replacement: String
+        val replacement: String,
+        val rawLength: Int
     )
 
     private val rules: List<PhoneticReplacement>
@@ -43,7 +54,8 @@ object EnglishPhoneticNormalizer {
                 ruleList.add(
                     PhoneticReplacement(
                         pattern = Pattern.compile(patternStr, flags),
-                        replacement = vietnamese
+                        replacement = vietnamese,
+                        rawLength = english.length
                     )
                 )
             } catch (e: Exception) {
@@ -225,6 +237,12 @@ object EnglishPhoneticNormalizer {
         addRule("github", "gít hắp")
         addRule("gitlab", "gít láp")
         addRule("docker", "đốc cơ")
+        addRule("kubernetes", "cu bơ nét tít")
+        addRule("k8s", "ca tám ét")
+        addRule("microservice", "mai crô xơ vít")
+        addRule("microservices", "mai crô xơ vít")
+        addRule("terraform", "te ra phom")
+        addRule("graphql", "gờ ráp quy eo")
         addRule("linux", "li nức")
         addRule("ubuntu", "u bun tu")
         addRule("windows", "win đâu")
@@ -468,7 +486,140 @@ object EnglishPhoneticNormalizer {
         addRule("checkin", "chếch in")
         addRule("check-in", "chếch in")
 
-        rules = ruleList
+        rules = ruleList.sortedByDescending { it.rawLength }
+    }
+
+    /**
+     * Loads the compressed CMUdict asset once into memory (safe to call from any background thread).
+     */
+    fun ensureLoaded(context: Context) {
+        if (cmuDict.isNotEmpty()) return
+        synchronized(loadLock) {
+            if (cmuDict.isNotEmpty()) return
+            runCatching {
+                val map = HashMap<String, String>(130_000)
+                context.assets.open(CMUDICT_ASSET_NAME).use { raw ->
+                    GZIPInputStream(BufferedInputStream(raw, 32 * 1024)).use { gz ->
+                        BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).use { reader ->
+                            var line = reader.readLine()
+                            while (line != null) {
+                                val tabIdx = line.indexOf('\t')
+                                if (tabIdx > 0 && tabIdx < line.length - 1) {
+                                    val word = line.substring(0, tabIdx)
+                                    val arpabet = line.substring(tabIdx + 1)
+                                    map[word] = arpabet
+                                }
+                                line = reader.readLine()
+                            }
+                        }
+                    }
+                }
+                cmuDict = map
+                Log.i(TAG, "Loaded CMUdict with ${map.size} English entries")
+            }.onFailure { err ->
+                Log.e(TAG, "Failed loading $CMUDICT_ASSET_NAME", err)
+            }
+        }
+    }
+
+    /**
+     * Populates the dictionary directly from an in-memory map (intended for JVM unit tests).
+     */
+    internal fun installTestDictionary(entries: Map<String, String>) {
+        synchronized(loadLock) {
+            cmuDict = entries
+            phoneticCache.clear()
+        }
+    }
+
+    fun isDictionaryLoaded(): Boolean = cmuDict.isNotEmpty()
+
+    /**
+     * Returns true if [word] (or its simple inflected root) is present in CMUdict.
+     */
+    fun hasDictionaryWord(word: String): Boolean {
+        val dict = cmuDict
+        if (dict.isEmpty()) return false
+        val lower = word.lowercase()
+        if (dict.containsKey(lower)) return true
+        if (lower.length >= 5) {
+            if (lower.endsWith("ing") && dict.containsKey(lower.dropLast(3))) return true
+            if (lower.endsWith("ed") && dict.containsKey(lower.dropLast(2))) return true
+            if (lower.endsWith("es") && dict.containsKey(lower.dropLast(2))) return true
+            if (lower.endsWith("s") && dict.containsKey(lower.dropLast(1))) return true
+        }
+        return false
+    }
+
+    /**
+     * Looks up [word] in CMUdict (with camelCase / inflection fallbacks) and maps its ARPAbet
+     * pronunciation to smooth Vietnamese syllables.
+     */
+    fun lookupVietnamesePhonetic(word: String): String? {
+        val dict = cmuDict
+        if (dict.isEmpty() || word.length < 2) return null
+
+        val lower = word.lowercase()
+        phoneticCache[lower]?.let { return it }
+
+        val directArpabet = dict[lower]
+        val mapped = when {
+            directArpabet != null -> ArpabetToVietnameseMapper.convert(directArpabet)
+            word.contains('-') -> {
+                val parts = word.split('-').filter { it.isNotEmpty() }
+                val resolved = parts.mapNotNull { part -> lookupSinglePart(part.lowercase(), dict) }
+                if (resolved.size == parts.size) resolved.joinToString(" ") else null
+            }
+            camelSplitRegex.containsMatchIn(word) -> {
+                val parts = word.split(camelSplitRegex).filter { it.isNotEmpty() }
+                val resolved = parts.mapNotNull { part -> lookupSinglePart(part.lowercase(), dict) }
+                if (resolved.size == parts.size) resolved.joinToString(" ") else null
+            }
+            else -> lookupInflectedFallback(lower, dict)
+        } ?: return null
+
+        if (mapped.isBlank()) return null
+        if (phoneticCache.size >= MAX_PHONETIC_CACHE_SIZE) {
+            phoneticCache.clear()
+        }
+        phoneticCache[lower] = mapped
+        return mapped
+    }
+
+    private fun lookupSinglePart(lower: String, dict: Map<String, String>): String? {
+        val arp = dict[lower] ?: return lookupInflectedFallback(lower, dict)
+        return ArpabetToVietnameseMapper.convert(arp).takeIf { it.isNotBlank() }
+    }
+
+    private fun lookupInflectedFallback(lower: String, dict: Map<String, String>): String? {
+        if (lower.length < 5) return null
+        if (lower.endsWith("ing")) {
+            val stem = lower.dropLast(3)
+            val base = dict[stem] ?: dict["${stem}e"]
+            if (base != null) {
+                return "${ArpabetToVietnameseMapper.convert(base)} inh".trim()
+            }
+        }
+        if (lower.endsWith("ed")) {
+            val stem = lower.dropLast(2)
+            val base = dict[stem] ?: dict["${stem}e"]
+            if (base != null) {
+                return ArpabetToVietnameseMapper.convert(base)
+            }
+        }
+        if (lower.endsWith("es")) {
+            val base = dict[lower.dropLast(2)]
+            if (base != null) {
+                return ArpabetToVietnameseMapper.convert(base)
+            }
+        }
+        if (lower.endsWith("s")) {
+            val base = dict[lower.dropLast(1)]
+            if (base != null) {
+                return ArpabetToVietnameseMapper.convert(base)
+            }
+        }
+        return null
     }
 
     /**
@@ -485,10 +636,39 @@ object EnglishPhoneticNormalizer {
                     result = matcher.replaceAll(rule.replacement)
                 }
             }
-            result
+            val dict = cmuDict
+            if (dict.isEmpty()) {
+                return result
+            }
+            normalizeUnknownEnglishWithDictionary(result, dict)
         } catch (e: Exception) {
-            android.util.Log.e("EnglishNormalizer", "Error during phonetic normalization", e)
+            Log.e(TAG, "Error during phonetic normalization", e)
             text
         }
+    }
+
+    private fun normalizeUnknownEnglishWithDictionary(
+        text: String,
+        dict: Map<String, String>
+    ): String {
+        val tokens = EnglishSegmentDetector.tokenize(text)
+        if (tokens.isEmpty()) return text
+
+        val isEnglish = EnglishSegmentDetector.classifyTokens(tokens) { lower ->
+            dict.containsKey(lower) || hasDictionaryWord(lower)
+        }
+        if (isEnglish.none { it }) return text
+
+        val sb = StringBuilder(text.length + 32)
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            if (tok.isWord && isEnglish[i] && asciiAlphaWordRegex.matches(tok.text)) {
+                val replacement = lookupVietnamesePhonetic(tok.text)
+                sb.append(replacement ?: tok.text)
+            } else {
+                sb.append(tok.text)
+            }
+        }
+        return sb.toString()
     }
 }

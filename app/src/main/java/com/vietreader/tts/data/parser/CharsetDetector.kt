@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets
  */
 object CharsetDetector {
 
+    private const val MAX_READ_TEXT_CHARS = 10_000_000
+
     /**
      * Detects the most appropriate [Charset] for a text file by inspecting BOM markers
      * and performing strict UTF-8 validity checks on a sample buffer without boundary truncation.
@@ -23,8 +25,9 @@ object CharsetDetector {
         if (!file.exists() || file.length() == 0L) return StandardCharsets.UTF_8
 
         val header = ByteArray(4)
+        val headerLimit = header.size.toLong().coerceAtMost(file.length()).toInt()
         val bytesRead = FileInputStream(file).use { input ->
-            input.read(header, 0, header.size.coerceAtMost(file.length().toInt()))
+            input.read(header, 0, headerLimit)
         }
 
         // 1. Check Byte Order Mark (BOM)
@@ -73,12 +76,21 @@ object CharsetDetector {
     }
 
     /**
-     * Reads text from a file, automatically detecting the encoding and stripping any leading BOM character.
+     * Reads text from a file (bounded to [MAX_READ_TEXT_CHARS]), automatically detecting the encoding
+     * and stripping any leading BOM character.
      */
     fun readText(file: File): String {
-        val charset = detectCharset(file)
-        var text = file.readText(charset)
-        // Strip UTF-8 / UTF-16 BOM character if present
+        val sb = StringBuilder()
+        openReader(file).use { reader ->
+            val buf = CharArray(8192)
+            while (sb.length < MAX_READ_TEXT_CHARS) {
+                val maxToRead = minOf(buf.size, MAX_READ_TEXT_CHARS - sb.length)
+                val read = reader.read(buf, 0, maxToRead)
+                if (read <= 0) break
+                sb.append(buf, 0, read)
+            }
+        }
+        var text = sb.toString()
         if (text.startsWith("\uFEFF")) {
             text = text.substring(1)
         }
@@ -91,17 +103,38 @@ object CharsetDetector {
     fun openReader(file: File): InputStreamReader {
         val charset = detectCharset(file)
         val stream = FileInputStream(file)
-
-        // Skip BOM bytes if present
-        if (charset == StandardCharsets.UTF_8) {
-            val mark = ByteArray(3)
-            val read = stream.read(mark)
-            if (!(read == 3 && mark[0] == 0xEF.toByte() && mark[1] == 0xBB.toByte() && mark[2] == 0xBF.toByte())) {
-                stream.close()
-                return InputStreamReader(FileInputStream(file), charset)
+        try {
+            when (charset) {
+                StandardCharsets.UTF_8 -> {
+                    val mark = ByteArray(3)
+                    val read = stream.read(mark)
+                    if (!(read == 3 && mark[0] == 0xEF.toByte() && mark[1] == 0xBB.toByte() && mark[2] == 0xBF.toByte())) {
+                        stream.close()
+                        return InputStreamReader(FileInputStream(file), charset)
+                    }
+                }
+                StandardCharsets.UTF_16BE -> {
+                    val mark = ByteArray(2)
+                    val read = stream.read(mark)
+                    if (!(read == 2 && mark[0] == 0xFE.toByte() && mark[1] == 0xFF.toByte())) {
+                        stream.close()
+                        return InputStreamReader(FileInputStream(file), charset)
+                    }
+                }
+                StandardCharsets.UTF_16LE -> {
+                    val mark = ByteArray(2)
+                    val read = stream.read(mark)
+                    if (!(read == 2 && mark[0] == 0xFF.toByte() && mark[1] == 0xFE.toByte())) {
+                        stream.close()
+                        return InputStreamReader(FileInputStream(file), charset)
+                    }
+                }
             }
+            return InputStreamReader(stream, charset)
+        } catch (t: Throwable) {
+            runCatching { stream.close() }
+            throw t
         }
-        return InputStreamReader(stream, charset)
     }
 
     private fun isValidUtf8(bytes: ByteArray): Boolean {

@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -32,6 +33,8 @@ import kotlin.math.roundToInt
  * 5. Instantaneous chapter lazy-loading with hard caps against out-of-memory or ANRs on huge PDFs.
  */
 object PdfBookParser {
+
+    private const val TAG = "PdfBookParser"
 
     private val PAGE_NUMBER_FOOTER_REGEX = Regex(
         """(?im)^\s*(?:[-–—\[(]?\s*(?:trang|page)?\s*\d+\s*(?:[/|\\]\s*\d+)?\s*[-–—\])]?)\s*$"""
@@ -74,14 +77,31 @@ object PdfBookParser {
         var cleanTitle = originalFileName.substringBeforeLast('.').replace('_', ' ').trim().ifBlank { "Tài liệu PDF" }
         var authorName = "Tài liệu PDF"
 
-        // 1. Open with PDFBox to extract metadata and TOC outline
+        // 1. Open once with memory-bounded PDFBox to extract metadata, TOC chapters, and Chapter 1 text
+        val extractedChapters: List<BookChapter>
+        val firstChapter: BookChapter
+        val firstChapterResult: Pair<List<TranscriptSentence>, Int>
         PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
             val info = pdDocument.documentInformation
             info?.title?.takeIf { it.isNotBlank() && it.length < 150 }?.let { cleanTitle = it.trim() }
             info?.author?.takeIf { it.isNotBlank() && it.length < 100 }?.let { authorName = it.trim() }
-        }
 
-        val extractedChapters = extractPdfChapters(pdfFile)
+            extractedChapters = extractPdfChaptersFromDocument(pdDocument)
+            firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
+                number = 1,
+                title = "Mở đầu",
+                durationLabel = "10:00",
+                status = ChapterStatus.PLAYING,
+                progressPercent = 0,
+                remainingLabel = "Còn 10:00",
+                entryHref = "1:1"
+            )
+            firstChapterResult = loadPdfChapterSentencesFromDoc(
+                pdDocument = pdDocument,
+                rangeSpec = firstChapter.entryHref,
+                chapterTitle = firstChapter.title
+            )
+        }
 
         // 2. Render Page 0 as Cover Image using Android Native PdfRenderer
         val (coverFilePath, coverGradient) = extractFirstPageCover(context, pdfFile, bookId, cleanTitle, authorName)
@@ -89,22 +109,7 @@ object PdfBookParser {
         // 3. Cache chapters index for 1ms subsequent lookups
         saveChaptersIndexCache(pdfFile, extractedChapters)
 
-        // 4. Load sentences for Chapter 1
-        val firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
-            number = 1,
-            title = "Mở đầu",
-            durationLabel = "10:00",
-            status = ChapterStatus.PLAYING,
-            progressPercent = 0,
-            remainingLabel = "Còn 10:00",
-            entryHref = "1:1"
-        )
-
-        val (firstSentences, firstDurationSec) = loadPdfChapterSentences(
-            pdfFile = pdfFile,
-            rangeSpec = firstChapter.entryHref,
-            chapterTitle = firstChapter.title
-        )
+        val (firstSentences, firstDurationSec) = firstChapterResult
 
         val totalEstimatedMinutes = (extractedChapters.size * (firstDurationSec / 60f).coerceAtLeast(4f)).roundToInt()
         val totalDurationFormatted = if (totalEstimatedMinutes >= 60) {
@@ -167,25 +172,12 @@ object PdfBookParser {
         rangeSpec: String,
         chapterTitle: String
     ): Pair<List<TranscriptSentence>, Int> {
-        val parts = rangeSpec.split(':')
-        val startPage = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-        val rawEndPage = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(startPage) ?: startPage
-        // Safety cap: never extract more than MAX_PAGES_PER_CHAPTER pages in one batch
-        val endPage = rawEndPage.coerceAtMost(startPage + MAX_PAGES_PER_CHAPTER)
-
         val rawExtractedText = runCatching {
             PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
-                val total = pdDocument.numberOfPages
-                val actualStart = startPage.coerceIn(1, total)
-                val actualEnd = endPage.coerceIn(actualStart, total)
-
-                val stripper = PDFTextStripper().apply {
-                    this.startPage = actualStart
-                    this.endPage = actualEnd
-                    sortByPosition = true
-                }
-                stripper.getText(pdDocument)
+                extractRawTextFromDocument(pdDocument, rangeSpec)
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed extracting PDF text from ${pdfFile.name} range=$rangeSpec", e)
         }.getOrDefault("")
 
         val sanitizedText = cleanPdfText(rawExtractedText)
@@ -194,6 +186,45 @@ object PdfBookParser {
             rawText = sanitizedText.ifBlank { "Nội dung phần này không chứa văn bản có thể trích xuất." },
             chapterTitleToStrip = chapterTitle
         )
+    }
+
+    private fun loadPdfChapterSentencesFromDoc(
+        pdDocument: PDDocument,
+        rangeSpec: String,
+        chapterTitle: String
+    ): Pair<List<TranscriptSentence>, Int> {
+        val rawExtractedText = runCatching {
+            extractRawTextFromDocument(pdDocument, rangeSpec)
+        }.onFailure { e ->
+            Log.w(TAG, "Failed extracting PDF text from open document range=$rangeSpec", e)
+        }.getOrDefault("")
+
+        val sanitizedText = cleanPdfText(rawExtractedText)
+
+        return VietnameseSentenceTokenizer.tokenizePlainTextChapter(
+            rawText = sanitizedText.ifBlank { "Nội dung phần này không chứa văn bản có thể trích xuất." },
+            chapterTitleToStrip = chapterTitle
+        )
+    }
+
+    private fun extractRawTextFromDocument(pdDocument: PDDocument, rangeSpec: String): String {
+        val total = pdDocument.numberOfPages
+        if (total <= 0) return ""
+        val parts = rangeSpec.split(':')
+        val startPage = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val rawEndPage = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(startPage) ?: startPage
+        // Safety cap: inclusive range [startPage..endPage] yields at most MAX_PAGES_PER_CHAPTER pages
+        val endPage = rawEndPage.coerceAtMost(startPage + MAX_PAGES_PER_CHAPTER - 1)
+
+        val actualStart = startPage.coerceIn(1, total)
+        val actualEnd = endPage.coerceIn(actualStart, total)
+
+        val stripper = PDFTextStripper().apply {
+            this.startPage = actualStart
+            this.endPage = actualEnd
+            sortByPosition = true
+        }
+        return stripper.getText(pdDocument)
     }
 
     /**
@@ -223,9 +254,13 @@ object PdfBookParser {
                         var pageBitmap: Bitmap? = null
                         try {
                             val targetWidth = 600
-                            val targetHeight = ((page.height.toFloat() / page.width.toFloat()) * targetWidth)
-                                .roundToInt()
-                                .coerceIn(600, 1000)
+                            val targetHeight = if (page.width > 0 && page.height > 0) {
+                                ((page.height.toFloat() / page.width.toFloat()) * targetWidth)
+                                    .roundToInt()
+                                    .coerceIn(600, 1000)
+                            } else {
+                                800
+                            }
 
                             val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
                             pageBitmap = bitmap
@@ -248,6 +283,8 @@ object PdfBookParser {
                     }
                 }
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed rendering PDF first page cover for $bookId", e)
         }
 
         if (!renderedSuccessfully || !coverFile.exists() || coverFile.length() == 0L) {
@@ -289,6 +326,8 @@ object PdfBookParser {
                 val title = nonNullItem.title?.trim()
                 val targetPage = runCatching {
                     nonNullItem.findDestinationPage(pdDocument)?.let { pageToNumberMap[it] }
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed resolving PDF outline destination for '$title'", e)
                 }.getOrNull()
 
                 if (!title.isNullOrBlank() && targetPage != null && targetPage > 0) {
@@ -498,35 +537,38 @@ object PdfBookParser {
     }
 
     fun extractPdfChapters(pdfFile: File): List<BookChapter> {
-        val extractedChapters = mutableListOf<BookChapter>()
-        PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
-            val totalPages = pdDocument.numberOfPages.coerceAtLeast(1)
-            val outlineChapters = extractOutlineChapters(pdDocument)
-            if (outlineChapters.size >= 3 || (outlineChapters.isNotEmpty() && totalPages <= 30)) {
-                extractedChapters.addAll(outlineChapters)
-            } else {
-                // Fallback: Group pages into logical sections of <= 15 pages
-                extractedChapters.addAll(generateGroupedPageChapters(totalPages))
-            }
+        return PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
+            extractPdfChaptersFromDocument(pdDocument)
         }
-        return extractedChapters
+    }
+
+    private fun extractPdfChaptersFromDocument(pdDocument: PDDocument): List<BookChapter> {
+        val totalPages = pdDocument.numberOfPages.coerceAtLeast(1)
+        val outlineChapters = extractOutlineChapters(pdDocument)
+        return if (outlineChapters.size >= 3 || (outlineChapters.isNotEmpty() && totalPages <= 30)) {
+            outlineChapters
+        } else {
+            generateGroupedPageChapters(totalPages)
+        }
     }
 
     fun saveChaptersIndexCache(pdfFile: File, chapters: List<BookChapter>) {
-        runCatching {
-            val cacheFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx")
-            val tmpFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        val cacheFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx")
+        val tmpFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        try {
             tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
                 chapters.forEach { ch ->
-                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ')
-                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ')
+                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
                     writer.write("${ch.number}\t$cleanHref\t$cleanTitle\t${ch.durationLabel}\n")
                 }
             }
             if (!tmpFile.renameTo(cacheFile)) {
                 tmpFile.copyTo(cacheFile, overwrite = true)
-                tmpFile.delete()
             }
+        } catch (_: Exception) {
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
         }
     }
 }

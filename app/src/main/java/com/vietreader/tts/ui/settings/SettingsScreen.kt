@@ -55,13 +55,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,9 +81,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
@@ -127,12 +123,11 @@ fun SettingsRoute(
     onNavigateToVoices: () -> Unit = {},
     onNavigateToTab: (AppBottomTab) -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val isCloudSyncing by viewModel.isCloudSyncing.collectAsState()
-    val cloudSyncMessage by viewModel.cloudSyncMessage.collectAsState()
-    val pendingConsentIntent by viewModel.pendingConsentIntent.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val cloudSyncMessage by viewModel.cloudSyncMessage.collectAsStateWithLifecycle()
+    val pendingConsentIntent by viewModel.pendingConsentIntent.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
 
     var googleAccount by remember { mutableStateOf(viewModel.getGoogleSignedInAccount()) }
 
@@ -180,20 +175,11 @@ fun SettingsRoute(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch(Dispatchers.IO) {
-                val res = runCatching {
-                    val json = viewModel.exportBackupJsonAsync()
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(json.toByteArray(Charsets.UTF_8))
-                        output.flush()
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    res.onSuccess {
-                        Toast.makeText(context, "Xuất tệp sao lưu thành công!", Toast.LENGTH_LONG).show()
-                    }.onFailure { e ->
-                        Toast.makeText(context, "Lỗi sao lưu: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
+            viewModel.exportBackupToUri(context, uri) { result ->
+                result.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(context, "Lỗi sao lưu: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -203,23 +189,11 @@ fun SettingsRoute(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch(Dispatchers.IO) {
-                val readResult = runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).readText()
-                    }.orEmpty()
-                    viewModel.restoreBackupFromJsonAsync(json)
-                }
-                withContext(Dispatchers.Main) {
-                    readResult.onSuccess { result ->
-                        result.onSuccess { msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "Lỗi khôi phục: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                        }
-                    }.onFailure { e ->
-                        Toast.makeText(context, "Không thể đọc tệp: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
+            viewModel.importBackupFromUri(context, uri) { result ->
+                result.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(context, "Lỗi khôi phục: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -338,7 +312,7 @@ fun SettingsScreen(
         },
         bottomBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (uiState.playbackState != null) {
+                if (uiState.playbackState != null && uiState.playbackState.bookId.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

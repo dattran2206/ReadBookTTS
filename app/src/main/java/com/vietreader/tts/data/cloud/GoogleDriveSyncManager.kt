@@ -16,12 +16,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.UUID
 
 data class DriveFileMeta(
     val id: String,
@@ -52,6 +55,27 @@ class GoogleDriveSyncManager(private val context: Context) {
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val TEXT_READ_TIMEOUT_MS = 25_000
         private const val BINARY_READ_TIMEOUT_MS = 60_000
+        private const val MAX_TEXT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+    }
+
+    private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun readBoundedUtf8(input: InputStream, maxBytes: Int): String {
+        val buffer = ByteArray(8192)
+        val baos = ByteArrayOutputStream()
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("Dữ liệu sao lưu vượt quá giới hạn cho phép (${maxBytes / (1024 * 1024)} MB).")
+                }
+                baos.write(buffer, 0, read)
+            }
+        }
+        return baos.toString(Charsets.UTF_8.name())
     }
 
     private val gso: GoogleSignInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
@@ -231,7 +255,8 @@ class GoogleDriveSyncManager(private val context: Context) {
     ): String {
         val contentBytes = json.toByteArray(Charsets.UTF_8)
         if (!existingFileId.isNullOrBlank()) {
-            val urlStr = "https://www.googleapis.com/upload/drive/v3/files/$existingFileId?uploadType=media"
+            val encodedId = encodePathSegment(existingFileId)
+            val urlStr = "https://www.googleapis.com/upload/drive/v3/files/$encodedId?uploadType=media"
             val conn = (URL(urlStr).openConnection() as HttpURLConnection)
             try {
                 conn.requestMethod = "POST"
@@ -316,7 +341,8 @@ class GoogleDriveSyncManager(private val context: Context) {
     ): String {
         val fileLength = sourceFile.length()
         if (!existingFileId.isNullOrBlank()) {
-            val urlStr = "https://www.googleapis.com/upload/drive/v3/files/$existingFileId?uploadType=media"
+            val encodedId = encodePathSegment(existingFileId)
+            val urlStr = "https://www.googleapis.com/upload/drive/v3/files/$encodedId?uploadType=media"
             val conn = (URL(urlStr).openConnection() as HttpURLConnection)
             try {
                 conn.requestMethod = "POST"
@@ -396,7 +422,8 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun downloadTextFile(token: String, fileId: String): String {
-        val urlStr = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+        val encodedId = encodePathSegment(fileId)
+        val urlStr = "https://www.googleapis.com/drive/v3/files/$encodedId?alt=media"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection)
         try {
             conn.requestMethod = "GET"
@@ -406,7 +433,7 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             val code = conn.responseCode
             if (code in 200..299) {
-                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                return readBoundedUtf8(conn.inputStream, MAX_TEXT_DOWNLOAD_BYTES)
             }
             val err = readErrorBody(conn)
             throw DriveHttpException(code, err, "Lỗi tải bản sao lưu từ Google Drive ($code): $err")
@@ -420,10 +447,13 @@ class GoogleDriveSyncManager(private val context: Context) {
         if (parentDir != null && !parentDir.exists()) {
             parentDir.mkdirs()
         }
-        val tmpFile = File(parentDir, "${destFile.name}.tmp")
-        val urlStr = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+        val tmpFile = File(parentDir, "${destFile.name}.${UUID.randomUUID()}.tmp")
+        val backupFile = File(parentDir, "${destFile.name}.${UUID.randomUUID()}.bak")
+        val encodedId = encodePathSegment(fileId)
+        val urlStr = "https://www.googleapis.com/drive/v3/files/$encodedId?alt=media"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection)
         var succeeded = false
+        var backedUpExisting = false
         try {
             conn.requestMethod = "GET"
             conn.setRequestProperty("Authorization", "Bearer $token")
@@ -449,7 +479,10 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
 
             if (destFile.exists()) {
-                destFile.delete()
+                if (backupFile.exists()) backupFile.delete()
+                if (destFile.renameTo(backupFile)) {
+                    backedUpExisting = true
+                }
             }
             if (!tmpFile.renameTo(destFile)) {
                 FileInputStream(tmpFile).use { input ->
@@ -459,17 +492,24 @@ class GoogleDriveSyncManager(private val context: Context) {
                 }
                 tmpFile.delete()
             }
+            if (backedUpExisting && backupFile.exists()) {
+                backupFile.delete()
+            }
             succeeded = true
         } finally {
             conn.disconnect()
-            if (!succeeded && tmpFile.exists()) {
-                tmpFile.delete()
+            if (!succeeded) {
+                if (tmpFile.exists()) tmpFile.delete()
+                if (backedUpExisting && backupFile.exists() && !destFile.exists()) {
+                    backupFile.renameTo(destFile)
+                }
             }
         }
     }
 
     fun deleteFileBestEffort(token: String, fileId: String) {
-        val urlStr = "https://www.googleapis.com/drive/v3/files/$fileId"
+        val encodedId = encodePathSegment(fileId)
+        val urlStr = "https://www.googleapis.com/drive/v3/files/$encodedId"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection)
         try {
             conn.requestMethod = "DELETE"

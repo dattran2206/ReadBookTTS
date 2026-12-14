@@ -1,14 +1,10 @@
 package com.vietreader.tts
 
 import android.Manifest
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,21 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class MainActivity : ComponentActivity() {
 
     private val openReaderRequestTick = MutableStateFlow(0L)
-    private var playbackService: PlaybackForegroundService? = null
-    private var isServiceBound: Boolean = false
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val binder = service as? PlaybackForegroundService.LocalBinder
-            playbackService = binder?.getService()
-            isServiceBound = true
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            playbackService = null
-            isServiceBound = false
-        }
-    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -71,23 +52,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        val bindIntent = Intent(this, PlaybackForegroundService::class.java)
-        runCatching {
-            bindService(bindIntent, serviceConnection, Context.BIND_AUTO_CREATE)
-        }
-    }
-
-    override fun onStop() {
-        if (isServiceBound) {
-            runCatching { unbindService(serviceConnection) }
-            isServiceBound = false
-            playbackService = null
-        }
-        super.onStop()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

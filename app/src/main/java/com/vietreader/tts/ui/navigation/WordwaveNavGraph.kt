@@ -350,18 +350,6 @@ fun WordwaveNavGraph(
                         }
                     }
                 },
-                onOpenBookDetailToc = { activeBookId ->
-                    repository.selectBookForDetail(activeBookId)
-                    val poppedToExistingDetail = navController.popBackStack(
-                        route = WordwaveRoutes.BOOK_DETAIL,
-                        inclusive = false
-                    )
-                    if (!poppedToExistingDetail) {
-                        navController.navigate(WordwaveRoutes.bookDetailRoute(activeBookId)) {
-                            launchSingleTop = true
-                        }
-                    }
-                },
                 onNavigateToVoiceManagement = {
                     navController.navigate(WordwaveRoutes.VOICES) {
                         launchSingleTop = true

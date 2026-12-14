@@ -1,6 +1,9 @@
 package com.vietreader.tts.domain.model
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 enum class BookFormat(val label: String) {
     EPUB("EPUB"),
@@ -82,7 +85,7 @@ data class VoiceOption(
 
 enum class BookDetailTab(val label: String) {
     CHAPTERS("Mục lục chương"),
-    BOOKMARKS("Đánh dấu (4)"),
+    BOOKMARKS("Đánh dấu"),
     INFO("Thông tin sách")
 }
 
@@ -228,10 +231,24 @@ enum class LibraryViewMode(val label: String) {
     LIST("Dạng danh sách")
 }
 
-enum class LibrarySortOption(val label: String) {
-    RECENTLY_ADDED("Mới thêm"),
-    RECENTLY_READ("Đọc gần nhất"),
-    TITLE("Tên sách"),
-    AUTHOR("Tác giả"),
-    PROGRESS("Tiến độ")
-}
+    enum class LibrarySortOption(val label: String) {
+        RECENTLY_ADDED("Mới thêm"),
+        RECENTLY_READ("Đọc gần nhất"),
+        TITLE("Tên sách"),
+        AUTHOR("Tác giả"),
+        PROGRESS("Tiến độ")
+    }
+
+/**
+ * Strips high-frequency word/second-level fields so non-reader screens only recompose
+ * on meaningful mini-player state changes.
+ */
+fun PlaybackState.forMiniPlayer(): PlaybackState = copy(
+    currentTime = "",
+    currentSeconds = 0,
+    activeWordStart = -1,
+    activeWordEnd = -1
+)
+
+fun Flow<PlaybackState?>.distinctForMiniPlayer(): Flow<PlaybackState?> =
+    map { it?.forMiniPlayer() }.distinctUntilChanged()

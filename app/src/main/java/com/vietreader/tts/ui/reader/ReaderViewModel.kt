@@ -29,7 +29,8 @@ class ReaderViewModel(
         val isOverflowMenuExpanded: Boolean = false,
         val isAppearanceSheetVisible: Boolean = false,
         val isTocSheetVisible: Boolean = false,
-        val isSleepTimerSheetVisible: Boolean = false
+        val isSleepTimerSheetVisible: Boolean = false,
+        val isVoiceSheetVisible: Boolean = false
     )
 
     private val viewControls = MutableStateFlow(ReaderViewControls())
@@ -58,11 +59,15 @@ class ReaderViewModel(
         val activePlayback = playbackState ?: PlaybackState.EMPTY
         val currentBook = books.find { it.id == activePlayback.bookId }
         val sentences = currentBook?.sentences.orEmpty()
-        val availableVoices = voiceItems
+        val readyVoiceItems = voiceItems
             .filter {
-                it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
-                    it.installStatus == VoiceInstallStatus.DOWNLOADED
+                it.isSelectablePrimaryVoice && (
+                    it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
+                        it.installStatus == VoiceInstallStatus.DOWNLOADED
+                    )
             }
+            .ifEmpty { VoiceCatalog.defaultSystemVoiceItems }
+        val availableVoices = readyVoiceItems
             .map { it.name }
             .ifEmpty { VoiceCatalog.defaultAvailableVoiceNames }
 
@@ -70,6 +75,7 @@ class ReaderViewModel(
             playbackState = activePlayback,
             sentences = sentences,
             availableVoices = availableVoices,
+            availableVoiceItems = readyVoiceItems,
             readerMode = readerMode,
             isControlsCollapsed = controls.isControlsCollapsed,
             isOverflowMenuExpanded = controls.isOverflowMenuExpanded,
@@ -87,7 +93,8 @@ class ReaderViewModel(
             chapters = currentBook?.chapters.orEmpty(),
             isAppearanceSheetVisible = controls.isAppearanceSheetVisible,
             isTocSheetVisible = controls.isTocSheetVisible,
-            isSleepTimerSheetVisible = controls.isSleepTimerSheetVisible
+            isSleepTimerSheetVisible = controls.isSleepTimerSheetVisible,
+            isVoiceSheetVisible = controls.isVoiceSheetVisible
         )
     }.stateIn(
         scope = viewModelScope,
@@ -180,6 +187,15 @@ class ReaderViewModel(
 
     fun onSelectVoice(voiceName: String) {
         repository.selectVoice(voiceName)
+        viewControls.update { it.copy(isVoiceSheetVisible = false) }
+    }
+
+    fun onOpenVoiceSheet() {
+        viewControls.update { it.copy(isVoiceSheetVisible = true) }
+    }
+
+    fun onDismissVoiceSheet() {
+        viewControls.update { it.copy(isVoiceSheetVisible = false) }
     }
 
     fun onToggleBookmark() {

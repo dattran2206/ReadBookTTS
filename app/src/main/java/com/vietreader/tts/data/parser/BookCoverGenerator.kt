@@ -14,7 +14,6 @@ import android.text.TextPaint
 import com.vietreader.tts.domain.model.CoverGradient
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.abs
 
 /**
  * Generates aesthetic typography-based book cover artwork for TXT and document files
@@ -92,7 +91,7 @@ object BookCoverGenerator {
         width: Int = 600,
         height: Int = 900
     ): CoverGradient {
-        val paletteIndex = abs(title.hashCode()) % PRESET_PALETTES.size
+        val paletteIndex = (title.hashCode() and 0x7FFFFFFF) % PRESET_PALETTES.size
         val theme = PRESET_PALETTES[paletteIndex]
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

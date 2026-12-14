@@ -28,11 +28,10 @@ object VietnameseSentenceTokenizer {
     )
     private val HEADING_TAG_REGEX = Regex("<h[1-4][^>]*>([\\s\\S]*?)</h[1-4]>", RegexOption.IGNORE_CASE)
     private val BR_TAG_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
-    private val BLOCK_TAG_BREAK_REGEX = Regex("(?i)<(?:div|h[1-6]|li|section|article|blockquote|table|tr)[^>]*>")
-    private val BLOCK_TAG_CLOSE_BREAK_REGEX = Regex("(?i)</(?:div|h[1-6]|li|section|article|blockquote|table|tr)>")
+    private val BLOCK_TAG_BREAK_REGEX = Regex("(?i)<(?:p|div|h[1-6]|li|section|article|blockquote|table|tr)[^>]*>")
+    private val BLOCK_TAG_CLOSE_BREAK_REGEX = Regex("(?i)</(?:p|div|h[1-6]|li|section|article|blockquote|table|tr)>")
     private val ANY_TAG_REGEX = Regex("<[^>]+>")
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")
-    private val P_TAG_REGEX = Regex("<p[^>]*>([\\s\\S]*?)</p>", RegexOption.IGNORE_CASE)
     private val NEWLINE_SPLIT_REGEX = Regex("\\n+")
     private val STANDALONE_HEADING_REGEX = Regex(
         """^(?:chương|phần|hồi|quyển|tiết|bài|mục|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+|(?:thứ\s+)?[a-zà-ỹ]+)[\s.:\-–—]*[^\n]{0,70}$""",
@@ -43,7 +42,7 @@ object VietnameseSentenceTokenizer {
         RegexOption.IGNORE_CASE
     )
     private val ALL_CAPS_HEADING_REGEX = Regex(
-        """^([A-ZÀ-Ỹ0-9\s.:\-–—]{2,60}?)(?=[A-ZÀ-Ỹa-zà-ỹ]*[a-zà-ỹ]+|\s*$)"""
+        """^([\p{Lu}0-9\s.:\-–—]{2,60}?)(?=[\p{Lu}\p{Ll}]*\p{Ll}+|\s*$)"""
     )
     private val CHAPTER_HEADING_MATCH_REGEX = Regex(
         """^(?:chương|phần|hồi|quyển|tiết|bài|mục|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+|(?:thứ\s+)?[a-zà-ỹ]+).*$""",
@@ -70,26 +69,18 @@ object VietnameseSentenceTokenizer {
             .replace(BR_TAG_REGEX, "\n")
 
         val rawParagraphs = mutableListOf<String>()
+        val blockMarked = cleanedHtml
+            .replace(BLOCK_TAG_BREAK_REGEX, "\n")
+            .replace(BLOCK_TAG_CLOSE_BREAK_REGEX, "\n")
 
-        val pMatches = P_TAG_REGEX.findAll(cleanedHtml).toList()
-        if (pMatches.isNotEmpty()) {
-            for (match in pMatches) {
-                val inner = cleanHtmlFragment(match.groupValues[1])
-                if (inner.isNotBlank()) {
-                    rawParagraphs.addAll(
-                        inner.lines()
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
-                    )
-                }
-            }
-        } else {
-            val plain = cleanHtmlFragment(cleanedHtml)
-            rawParagraphs.addAll(
-                plain.lines()
+        for (segment in blockMarked.split('\n')) {
+            val cleaned = cleanHtmlFragment(segment)
+            if (cleaned.isNotBlank()) {
+                cleaned.lines()
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
-            )
+                    .forEach { rawParagraphs.add(it) }
+            }
         }
 
         val mergedDropCaps = mergeSplitDropCaps(rawParagraphs)
@@ -227,10 +218,7 @@ object VietnameseSentenceTokenizer {
             if (remainder.length > 3) {
                 // Check if remainder starts with chapter title (e.g. "GIỚI THIỆU Từ rất lâu...")
                 if (normTitleCore.isNotBlank()) {
-                    val normRem = normalizeForComparison(remainder)
-                    if (normRem.startsWith(normTitleCore)) {
-                        val afterTitle = remainder.substring(normTitleCore.length.coerceAtMost(remainder.length))
-                            .trimStart(' ', '.', ':', '-', '–', '—', ',', ';')
+                    stripNormalizedTitlePrefix(remainder, normTitleCore)?.let { afterTitle ->
                         if (afterTitle.length > 5) {
                             return afterTitle
                         }
@@ -252,10 +240,7 @@ object VietnameseSentenceTokenizer {
 
         // 2. If no chapter prefix, check if sentence starts directly with chapterTitle
         if (normTitleCore.isNotBlank() && clean.length > normTitleCore.length + 5) {
-            val normClean = normalizeForComparison(clean)
-            if (normClean.startsWith(normTitleCore)) {
-                val afterTitle = clean.substring(normTitleCore.length.coerceAtMost(clean.length))
-                    .trimStart(' ', '.', ':', '-', '–', '—', ',', ';')
+            stripNormalizedTitlePrefix(clean, normTitleCore)?.let { afterTitle ->
                 if (afterTitle.length > 5) {
                     return afterTitle
                 }
@@ -263,6 +248,33 @@ object VietnameseSentenceTokenizer {
         }
 
         return clean
+    }
+
+    private fun stripNormalizedTitlePrefix(rawText: String, normTitleCore: String): String? {
+        val tokens = normTitleCore.split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
+        fun isSep(ch: Char): Boolean = ch.isWhitespace() || ch in "\"'“”‘’.:;-–—…(),"
+        var pos = 0
+        while (pos < rawText.length && isSep(rawText[pos])) pos++
+        for (idx in tokens.indices) {
+            if (idx > 0) {
+                val sepStart = pos
+                while (pos < rawText.length && isSep(rawText[pos])) pos++
+                if (pos == sepStart) return null
+            }
+            val token = tokens[idx]
+            if (pos + token.length > rawText.length ||
+                rawText.substring(pos, pos + token.length).lowercase() != token
+            ) {
+                return null
+            }
+            pos += token.length
+            if (pos < rawText.length && !isSep(rawText[pos])) {
+                return null
+            }
+        }
+        while (pos < rawText.length && isSep(rawText[pos])) pos++
+        return rawText.substring(pos)
     }
 
     private fun stripLeadingChapterHeading(raw: String, chapterTitle: String): String {
@@ -282,11 +294,7 @@ object VietnameseSentenceTokenizer {
 
         // 3. If still starting with chapterTitle, strip it
         if (normTitleCore.isNotBlank() && text.length >= normTitleCore.length) {
-            val potentialTitle = text.take(normTitleCore.length + 5)
-            val normPotential = normalizeForComparison(potentialTitle)
-            if (normPotential.startsWith(normTitleCore)) {
-                val afterTitle = text.substring(normTitleCore.length.coerceAtMost(text.length))
-                    .trimStart(' ', '.', ':', '-', '–', '—', ',', ';')
+            stripNormalizedTitlePrefix(text, normTitleCore)?.let { afterTitle ->
                 if (afterTitle.isNotBlank()) {
                     text = afterTitle.trim()
                 }

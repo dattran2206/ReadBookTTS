@@ -9,6 +9,7 @@ import com.vietreader.tts.domain.model.AmbientMusicSettings
 import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AmbientTrackFilter
 import com.vietreader.tts.domain.model.PlaybackState
+import com.vietreader.tts.domain.model.distinctForMiniPlayer
 import com.vietreader.tts.domain.repository.BookRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,7 +36,7 @@ class AmbientMusicViewModel(
         repository.ambientMusicSettings,
         repository.ambientTracks,
         repository.previewingAmbientTrackId,
-        repository.playbackState,
+        repository.playbackState.distinctForMiniPlayer(),
         localState
     ) { flows ->
         val settings = flows[0] as AmbientMusicSettings

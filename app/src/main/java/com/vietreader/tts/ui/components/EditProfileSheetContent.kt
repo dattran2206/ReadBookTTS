@@ -70,8 +70,8 @@ fun EditProfileSheetContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var nameText by remember { mutableStateOf(currentName) }
-    var roleBadge by remember { mutableStateOf(currentRoleBadge) }
+    var nameText by remember(currentName) { mutableStateOf(currentName) }
+    var roleBadge by remember(currentRoleBadge) { mutableStateOf(currentRoleBadge) }
     val focusManager = LocalFocusManager.current
 
     val suggestedRoles = listOf(

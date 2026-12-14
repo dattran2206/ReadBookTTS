@@ -195,9 +195,10 @@ class SystemTtsController(
             _isReady.value = true
             Log.i(TAG, "System TextToSpeech initialized successfully with language: ${engine.voice?.locale ?: engine.language}")
 
-            // Execute pending action if any
-            pendingSpeakAction?.invoke()
+            // Execute pending action if any (snapshot + clear before invoking so retries aren't wiped)
+            val action = pendingSpeakAction
             pendingSpeakAction = null
+            action?.invoke()
         } else {
             Log.e(TAG, "TextToSpeech init failed with status: $status")
             _isReady.value = false
@@ -237,12 +238,17 @@ class SystemTtsController(
                     chars[i] = ' '
                 }
                 // Sequences or isolated dashes/hyphens (keep single hyphen in words like Wi-Fi or Covid-19)
+                // Convert isolated mid-sentence clause dashes (" — ", " – ") to comma pauses while preserving length.
                 c == '-' || c == '—' || c == '–' -> {
                     val prev = chars.getOrNull(i - 1)
                     val next = chars.getOrNull(i + 1)
                     val isWordInternal = (prev != null && prev.isLetter()) && (next != null && next.isLetter())
                     if (!isWordInternal) {
-                        chars[i] = ' '
+                        val isClauseDash = (c == '—' || c == '–') && prev == ' ' && next == ' ' &&
+                            chars.getOrNull(i - 2).let { it != null && it != c } &&
+                            (0 until i).reversed().firstOrNull { !chars[it].isWhitespace() }
+                                ?.let { chars[it].isLetterOrDigit() } == true
+                        chars[i] = if (isClauseDash) ',' else ' '
                     }
                 }
                 // Excessive punctuation like repeated dots (> 3)
@@ -275,12 +281,20 @@ class SystemTtsController(
      * Fully prepares [text] for speech synthesis:
      * 1. Sanitizes punctuation & special symbols (`sanitizeTextForSpeech`)
      * 2. Applies user custom pronunciation rules (`applyPronunciationRules`)
-     * 3. Normalizes English words & tech terms into smooth Vietnamese phonetics (`EnglishPhoneticNormalizer.normalize`)
+     * 3. Optionally normalizes English words & tech terms into smooth Vietnamese phonetics
+     *    (`EnglishPhoneticNormalizer.normalize`) when [applyEnglishPhoneticFallback] is true.
      */
-    fun prepareTextForSpeech(text: String): String {
+    fun prepareTextForSpeech(
+        text: String,
+        applyEnglishPhoneticFallback: Boolean = true
+    ): String {
         val sanitizedBase = sanitizeTextForSpeech(text)
         val withUserRules = applyPronunciationRules(sanitizedBase)
-        return EnglishPhoneticNormalizer.normalize(withUserRules)
+        return if (applyEnglishPhoneticFallback) {
+            EnglishPhoneticNormalizer.normalize(withUserRules)
+        } else {
+            withUserRules
+        }
     }
 
     /**
@@ -362,6 +376,8 @@ class SystemTtsController(
                 runCatching {
                     tts?.setOnUtteranceProgressListener(null)
                     tts?.shutdown()
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed shutting down System TextToSpeech before reinit", e)
                 }
                 tts = null
                 initializeTts()
@@ -466,7 +482,7 @@ class SystemTtsController(
         val sentencePart = payload.substringBefore("_gen_")
         val genPart = payload.substringAfter("_gen_", "")
         val index = sentencePart.toIntOrNull() ?: return null
-        val gen = genPart.toLongOrNull() ?: activeUtteranceGen
+        val gen = genPart.toLongOrNull() ?: return null
         return index to gen
     }
 }

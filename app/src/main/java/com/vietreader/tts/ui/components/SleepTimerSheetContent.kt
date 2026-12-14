@@ -67,13 +67,13 @@ fun SleepTimerSheetContent(
     title: String,
     subtitle: String,
     currentMinutes: Int,
+    onSelectMinutes: (Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
     remainingSeconds: Int? = null,
     showEndOfChapterOption: Boolean = false,
     stopAtEndOfChapter: Boolean = false,
-    onToggleStopAtEndOfChapter: ((Boolean) -> Unit)? = null,
-    onSelectMinutes: (Int) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    onToggleStopAtEndOfChapter: ((Boolean) -> Unit)? = null
 ) {
     val quickPresets = listOf(
         0 to "Tắt",

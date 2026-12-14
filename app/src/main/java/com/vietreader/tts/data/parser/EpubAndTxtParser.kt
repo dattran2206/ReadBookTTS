@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import android.util.LruCache
 import android.util.Xml
 import com.vietreader.tts.domain.model.Book
@@ -15,6 +16,8 @@ import com.vietreader.tts.domain.model.TranscriptSentence
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.zip.ZipFile
@@ -28,6 +31,8 @@ import kotlin.math.roundToInt
  */
 object EpubAndTxtParser {
 
+    private const val TAG = "EpubAndTxtParser"
+
     private val CHAPTER_PREFIX_REGEX = Regex(
         "^(?:chương|phần|hồi|quyển|chapter)\\s*(\\d+)\\s*[:.\\-–—]?\\s*(.*)$",
         RegexOption.IGNORE_CASE
@@ -36,6 +41,43 @@ object EpubAndTxtParser {
         "^.*\\(\\s*(?:tt|tiếp|tiếp theo)\\s*\\).*$",
         RegexOption.IGNORE_CASE
     )
+    private val DURATION_LABEL_REGEX = Regex("^\\d+(?::\\d{2}){1,2}$")
+    private const val MAX_EPUB_COVER_BYTES = 10L * 1024L * 1024L
+    private const val MAX_EPUB_TEXT_ENTRY_BYTES = 5L * 1024L * 1024L
+
+    internal class BoundedInputStream(
+        private val delegate: InputStream,
+        private val maxBytes: Long,
+        private val entryName: String = "entry"
+    ) : InputStream() {
+        private var bytesRead: Long = 0L
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b != -1) {
+                bytesRead++
+                if (bytesRead > maxBytes) {
+                    throw IOException("EPUB entry '$entryName' exceeds safety size limit ($maxBytes bytes)")
+                }
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val read = delegate.read(b, off, len)
+            if (read > 0) {
+                bytesRead += read.toLong()
+                if (bytesRead > maxBytes) {
+                    throw IOException("EPUB entry '$entryName' exceeds safety size limit ($maxBytes bytes)")
+                }
+            }
+            return read
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+    }
 
     private data class TocEntry(
         val label: String,
@@ -172,7 +214,11 @@ object EpubAndTxtParser {
                 val coverEntry = findZipEntryCompat(zip, coverCandidatePath)
                 if (coverEntry != null) {
                     val outCoverFile = File(coversDir, "$bookId.jpg")
-                    zip.getInputStream(coverEntry).use { input ->
+                    BoundedInputStream(
+                        delegate = zip.getInputStream(coverEntry),
+                        maxBytes = MAX_EPUB_COVER_BYTES,
+                        entryName = coverEntry.name
+                    ).use { input ->
                         FileOutputStream(outCoverFile).use { output ->
                             input.copyTo(output)
                         }
@@ -305,12 +351,13 @@ object EpubAndTxtParser {
             )
         }
 
+        var loadSucceeded = true
         val result = if (file.extension.equals("pdf", ignoreCase = true)) {
             PdfBookParser.loadPdfChapterSentences(file, entryHref, chapterTitle)
         } else if (file.extension.equals("txt", ignoreCase = true)) {
             TxtBookParser.loadTxtChapterSentences(file, entryHref, chapterTitle)
         } else {
-            runCatching {
+            try {
                 ZipFile(file).use { zip ->
                     val segmentSpecs = entryHref.split(';').filter { it.isNotBlank() }
                     val combinedHtml = StringBuilder()
@@ -322,7 +369,11 @@ object EpubAndTxtParser {
                         val endAnchor = anchorPart.substringAfter('~', "").takeIf { it.isNotBlank() }
 
                         val entry = findZipEntryCompat(zip, filePart) ?: continue
-                        val rawHtml = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val rawHtml = BoundedInputStream(
+                            delegate = zip.getInputStream(entry),
+                            maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
+                            entryName = entry.name
+                        ).bufferedReader(Charsets.UTF_8).use { it.readText() }
                         val slicedHtml = sliceHtmlByAnchors(rawHtml, startAnchor, endAnchor)
                         combinedHtml.append(slicedHtml).append("\n")
                     }
@@ -333,16 +384,19 @@ object EpubAndTxtParser {
 
                     VietnameseSentenceTokenizer.tokenizeHtmlChapter(combinedHtml.toString(), chapterTitle)
                 }
-            }.getOrElse {
+            } catch (e: Exception) {
+                loadSucceeded = false
                 VietnameseSentenceTokenizer.tokenizePlainTextChapter(
-                    "Không thể đọc nội dung chương này (${it.message}).",
+                    "Không thể đọc nội dung chương này (${e.message}).",
                     chapterTitle
                 )
             }
         }
 
-        synchronized(chapterSentencesMemoryCache) {
-            chapterSentencesMemoryCache.put(cacheKey, result)
+        if (loadSucceeded) {
+            synchronized(chapterSentencesMemoryCache) {
+                chapterSentencesMemoryCache.put(cacheKey, result)
+            }
         }
         return result
     }
@@ -403,93 +457,143 @@ object EpubAndTxtParser {
     ): List<BookChapter> {
         val bookFile = File(epubFilePath)
         val cacheFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx")
-        if (!cacheFile.exists() && bookFile.exists()) {
-            when {
-                bookFile.extension.equals("epub", true) -> {
-                    // Automatically rebuild v2 chapter cache for EPUBs
-                    runCatching {
-                        ZipFile(bookFile).use { zip ->
-                            val opfEntryPath = findOpfPath(zip) ?: "metadata.opf"
-                            val opfBaseDir = opfEntryPath.substringBeforeLast('/', "").let {
-                                if (it.isEmpty()) "" else "$it/"
-                            }
-                            val parsed = parseOpfAndToc(zip, opfEntryPath, opfBaseDir, bookFile.name)
-                            saveChaptersIndexCache(bookFile, parsed.chapters)
+        val existingChapters = if (cacheFile.exists()) {
+            readChaptersCacheFile(cacheFile, currentChapterNumber, currentProgressPercent)
+        } else {
+            emptyList()
+        }
+        if (existingChapters.isNotEmpty() || !bookFile.exists()) {
+            return existingChapters
+        }
+
+        // Self-heal missing or corrupted/empty cache from original book file
+        rebuildChaptersIndexCache(bookFile)
+        if (!cacheFile.exists()) return emptyList()
+        return readChaptersCacheFile(cacheFile, currentChapterNumber, currentProgressPercent)
+    }
+
+    private fun rebuildChaptersIndexCache(bookFile: File) {
+        when {
+            bookFile.extension.equals("epub", true) -> {
+                runCatching {
+                    ZipFile(bookFile).use { zip ->
+                        val opfEntryPath = findOpfPath(zip) ?: "metadata.opf"
+                        val opfBaseDir = opfEntryPath.substringBeforeLast('/', "").let {
+                            if (it.isEmpty()) "" else "$it/"
                         }
+                        val parsed = parseOpfAndToc(zip, opfEntryPath, opfBaseDir, bookFile.name)
+                        saveChaptersIndexCache(bookFile, parsed.chapters)
                     }
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed rebuilding EPUB chapters index cache for ${bookFile.name}", e)
                 }
-                bookFile.extension.equals("pdf", true) -> {
-                    // Automatically rebuild v2 chapter cache for PDFs
-                    runCatching {
-                        val chapters = PdfBookParser.extractPdfChapters(bookFile)
-                        saveChaptersIndexCache(bookFile, chapters)
-                    }
+            }
+            bookFile.extension.equals("pdf", true) -> {
+                runCatching {
+                    val chapters = PdfBookParser.extractPdfChapters(bookFile)
+                    saveChaptersIndexCache(bookFile, chapters)
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed rebuilding PDF chapters index cache for ${bookFile.name}", e)
                 }
-                bookFile.extension.equals("txt", true) -> {
-                    // Automatically rebuild v2 chapter cache for TXTs
-                    runCatching {
-                        val chapters = TxtBookParser.extractTxtChapters(bookFile)
-                        saveChaptersIndexCache(bookFile, chapters)
-                    }
+            }
+            bookFile.extension.equals("txt", true) -> {
+                runCatching {
+                    val chapters = TxtBookParser.extractTxtChapters(bookFile)
+                    saveChaptersIndexCache(bookFile, chapters)
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed rebuilding TXT chapters index cache for ${bookFile.name}", e)
                 }
             }
         }
-        if (!cacheFile.exists()) return emptyList()
+    }
 
+    private fun readChaptersCacheFile(
+        cacheFile: File,
+        currentChapterNumber: Int,
+        currentProgressPercent: Int
+    ): List<BookChapter> {
         return runCatching {
             cacheFile.useLines(Charsets.UTF_8) { lines ->
-                lines.mapNotNull { line ->
-                    val parts = line.split('\t')
-                    if (parts.size < 4) return@mapNotNull null
-                    val num = parts[0].toIntOrNull() ?: return@mapNotNull null
-
-                    // Auto-detect column layout: standard (num, href, title, duration) vs legacy (num, title, duration, href)
-                    val isCol1Href = parts[1].contains(':') || parts[1].contains('#') ||
-                            parts[1].contains(';') || parts[1].endsWith(".xhtml") ||
-                            parts[1].endsWith(".html") || parts[1].all { it.isDigit() || it == ':' }
-                    val href = if (isCol1Href) parts[1] else parts[3]
-                    val title = if (isCol1Href) parts[2] else parts[1]
-                    val durationLabel = if (isCol1Href) parts[3] else parts[2]
-
-                    val status = when {
-                        num < currentChapterNumber -> ChapterStatus.COMPLETED
-                        num == currentChapterNumber -> ChapterStatus.PLAYING
-                        else -> ChapterStatus.UNPLAYED
-                    }
-                    val progress = when {
-                        num < currentChapterNumber -> 100
-                        num == currentChapterNumber -> currentProgressPercent
-                        else -> 0
-                    }
-                    val remaining = if (num == currentChapterNumber) "Còn $durationLabel" else ""
-
-                    BookChapter(
-                        number = num,
-                        title = title,
-                        durationLabel = durationLabel,
-                        status = status,
-                        progressPercent = progress,
-                        remainingLabel = remaining,
-                        entryHref = href
-                    )
-                }.toList()
+                parseCachedChaptersLines(lines, currentChapterNumber, currentProgressPercent)
             }
         }.getOrDefault(emptyList())
     }
 
+    internal fun parseCachedChaptersLines(
+        lines: Sequence<String>,
+        currentChapterNumber: Int,
+        currentProgressPercent: Int
+    ): List<BookChapter> {
+        return lines.mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 4) return@mapNotNull null
+            val num = parts[0].toIntOrNull() ?: return@mapNotNull null
+
+            val col3IsDuration = DURATION_LABEL_REGEX.matches(parts[3].trim())
+            val col2IsDuration = DURATION_LABEL_REGEX.matches(parts[2].trim())
+            val isV2Layout = when {
+                col3IsDuration -> true
+                col2IsDuration -> false
+                else -> {
+                    val p1 = parts[1].lowercase(Locale.ROOT)
+                    p1.contains('#') || p1.contains(';') ||
+                        p1.endsWith(".xhtml") || p1.endsWith(".html") ||
+                        p1.endsWith(".htm") || p1.endsWith(".xml") ||
+                        p1.all { it.isDigit() || it == ':' }
+                }
+            }
+            val href = if (isV2Layout) parts[1] else parts[3]
+            val title = if (isV2Layout) parts[2] else parts[1]
+            val durationLabel = if (isV2Layout) parts[3] else parts[2]
+            if (href.isBlank()) return@mapNotNull null
+
+            val status = when {
+                num < currentChapterNumber -> ChapterStatus.COMPLETED
+                num == currentChapterNumber -> ChapterStatus.PLAYING
+                else -> ChapterStatus.UNPLAYED
+            }
+            val progress = when {
+                num < currentChapterNumber -> 100
+                num == currentChapterNumber -> currentProgressPercent
+                else -> 0
+            }
+            val remaining = if (num == currentChapterNumber) "Còn $durationLabel" else ""
+
+            BookChapter(
+                number = num,
+                title = title,
+                durationLabel = durationLabel,
+                status = status,
+                progressPercent = progress,
+                remainingLabel = remaining,
+                entryHref = href
+            )
+        }.toList()
+    }
+
     private fun saveChaptersIndexCache(bookFile: File, chapters: List<BookChapter>) {
-        runCatching {
-            val cacheFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx")
-            val tmpFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        val cacheFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx")
+        val tmpFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        var moved = false
+        try {
             tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
                 for (ch in chapters) {
-                    val safeTitle = ch.title.replace('\t', ' ').replace('\n', ' ')
-                    val safeHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ')
+                    val safeTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+                    val safeHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
                     writer.write("${ch.number}\t$safeHref\t$safeTitle\t${ch.durationLabel}\n")
                 }
             }
-            if (!tmpFile.renameTo(cacheFile)) {
+            if (tmpFile.renameTo(cacheFile)) {
+                moved = true
+            } else {
                 tmpFile.copyTo(cacheFile, overwrite = true)
+                moved = true
+            }
+        } catch (_: Exception) {
+        } finally {
+            if (!moved && tmpFile.exists()) {
+                tmpFile.delete()
+            } else if (tmpFile.exists()) {
                 tmpFile.delete()
             }
         }
@@ -513,7 +617,11 @@ object EpubAndTxtParser {
 
         val opfEntry = findZipEntryCompat(zip, opfEntryPath)
         if (opfEntry != null) {
-            zip.getInputStream(opfEntry).use { stream ->
+            BoundedInputStream(
+                delegate = zip.getInputStream(opfEntry),
+                maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
+                entryName = opfEntry.name
+            ).use { stream ->
                 val parser = Xml.newPullParser()
                 parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                 parser.setInput(stream, "UTF-8")
@@ -658,7 +766,11 @@ object EpubAndTxtParser {
                 val endSpineIdx = if (next != null) {
                     val nextIdx = spineIndexByHref[next.zipHref] ?: orderedSpineHrefs.lastIndex
                     // If next chapter starts at an anchor inside `nextIdx`, `nextIdx` is shared!
-                    if (!next.anchorId.isNullOrBlank()) nextIdx else (nextIdx - 1).coerceAtLeast(startSpineIdx)
+                    if (!next.anchorId.isNullOrBlank()) {
+                        nextIdx.coerceAtLeast(startSpineIdx)
+                    } else {
+                        (nextIdx - 1).coerceAtLeast(startSpineIdx)
+                    }
                 } else {
                     orderedSpineHrefs.lastIndex
                 }
@@ -733,7 +845,11 @@ object EpubAndTxtParser {
         val result = ArrayList<TocEntry>(2200)
 
         runCatching {
-            zip.getInputStream(tocEntry).use { stream ->
+            BoundedInputStream(
+                delegate = zip.getInputStream(tocEntry),
+                maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
+                entryName = tocEntry.name
+            ).use { stream ->
                 val parser = Xml.newPullParser()
                 parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                 parser.setInput(stream, "UTF-8")
@@ -777,6 +893,8 @@ object EpubAndTxtParser {
                     event = parser.next()
                 }
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed parsing EPUB TOC XML $tocZipPath", e)
         }
         return result
     }
@@ -832,7 +950,11 @@ object EpubAndTxtParser {
     private fun findOpfPath(zip: ZipFile): String? {
         val containerEntry = zip.getEntry("META-INF/container.xml") ?: return null
         return runCatching {
-            zip.getInputStream(containerEntry).use { stream ->
+            BoundedInputStream(
+                delegate = zip.getInputStream(containerEntry),
+                maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
+                entryName = containerEntry.name
+            ).use { stream ->
                 val parser = Xml.newPullParser()
                 parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                 parser.setInput(stream, "UTF-8")
@@ -867,21 +989,32 @@ object EpubAndTxtParser {
     }
 
     private fun extractGradientFromImage(imageFile: File): CoverGradient? = runCatching {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(imageFile.absolutePath, boundsOpts)
+        var sampleSize = 1
+        while (boundsOpts.outWidth / (sampleSize * 2) >= 128 && boundsOpts.outHeight / (sampleSize * 2) >= 128) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
         val bmp = BitmapFactory.decodeFile(imageFile.absolutePath, opts) ?: return null
-        val w = bmp.width.coerceAtLeast(1)
-        val h = bmp.height.coerceAtLeast(1)
+        try {
+            val w = bmp.width.coerceAtLeast(1)
+            val h = bmp.height.coerceAtLeast(1)
 
-        val topPixel = darkenColor(bmp.getPixel(w / 2, h / 5), 0.72f)
-        val midPixel = darkenColor(bmp.getPixel(w / 2, h / 2), 0.55f)
-        val botPixel = darkenColor(bmp.getPixel(w / 2, (h * 4) / 5), 0.35f)
-        bmp.recycle()
+            val topPixel = darkenColor(bmp.getPixel(w / 2, h / 5), 0.72f)
+            val midPixel = darkenColor(bmp.getPixel(w / 2, h / 2), 0.55f)
+            val botPixel = darkenColor(bmp.getPixel(w / 2, (h * 4) / 5), 0.35f)
 
-        CoverGradient(
-            startColorHex = topPixel,
-            centerColorHex = midPixel,
-            endColorHex = botPixel
-        )
+            CoverGradient(
+                startColorHex = topPixel,
+                centerColorHex = midPixel,
+                endColorHex = botPixel
+            )
+        } finally {
+            bmp.recycle()
+        }
+    }.onFailure { e ->
+        Log.w(TAG, "Failed extracting gradient from cover image ${imageFile.name}", e)
     }.getOrNull()
 
     private fun darkenColor(argb: Int, factor: Float): Long {
@@ -891,14 +1024,28 @@ object EpubAndTxtParser {
         return (0xFF000000L) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
     }
 
-    private fun resolveZipPath(baseDir: String, relativeHref: String): String {
-        if (baseDir.isEmpty() || relativeHref.startsWith(baseDir)) return relativeHref
-        return "$baseDir${relativeHref.removePrefix("/")}"
+    internal fun resolveZipPath(baseDir: String, relativeHref: String): String {
+        val cleaned = relativeHref.replace('\\', '/').trim()
+        val combined = if (baseDir.isEmpty() || cleaned.startsWith("/") || cleaned.startsWith(baseDir)) {
+            cleaned.removePrefix("/")
+        } else {
+            "${baseDir.removePrefix("/")}$cleaned"
+        }
+        val segments = ArrayDeque<String>()
+        for (part in combined.split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (segments.isNotEmpty()) segments.removeLast()
+                else -> segments.addLast(part)
+            }
+        }
+        return segments.joinToString("/")
     }
 
     private fun decodeHref(raw: String): String = try {
         URLDecoder.decode(raw, "UTF-8")
-    } catch (_: Throwable) {
+    } catch (e: IllegalArgumentException) {
+        Log.w(TAG, "Failed to URL-decode href: $raw", e)
         raw
     }
 
@@ -910,5 +1057,7 @@ object EpubAndTxtParser {
             }
             null
         } ?: uri.lastPathSegment?.substringAfterLast('/')
+    }.onFailure { e ->
+        Log.w(TAG, "Failed resolving display name for uri=$uri", e)
     }.getOrNull()
 }

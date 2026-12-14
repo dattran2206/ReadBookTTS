@@ -1,6 +1,7 @@
 package com.vietreader.tts.data.parser
 
 import android.content.Context
+import android.util.Log
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.BookChapter
 import com.vietreader.tts.domain.model.BookFormat
@@ -19,6 +20,8 @@ import java.io.File
  * 6. Instantaneous chapter lazy-loading using character skipping.
  */
 object TxtBookParser {
+
+    private const val TAG = "TxtBookParser"
 
     /**
      * Comprehensive regex matching Vietnamese and English chapter headers while strictly
@@ -233,23 +236,42 @@ object TxtBookParser {
         val parts = rangeSpec.split(':')
         val start = parts.getOrNull(0)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         val end = parts.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(start) ?: (start + 50_000L)
-        val charCount = (end - start).toInt().coerceIn(0, 500_000)
+        val charCount = (end - start).coerceIn(0L, 500_000L).toInt()
 
         val chapterRawText = runCatching {
-            val charBuffer = CharArray(charCount)
-            txtFile.bufferedReader(Charsets.UTF_8).use { reader ->
-                reader.skip(start)
-                val readChars = reader.read(charBuffer, 0, charCount)
-                if (readChars > 0) {
-                    String(charBuffer, 0, readChars).trim()
-                } else ""
-            }
+            readCharSlice(txtFile, start, charCount).trim()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed reading TXT chapter slice $rangeSpec from ${txtFile.name}", e)
         }.getOrElse { "" }
 
         return VietnameseSentenceTokenizer.tokenizePlainTextChapter(
             rawText = chapterRawText,
             chapterTitleToStrip = chapterTitle
         )
+    }
+
+    internal fun readCharSlice(txtFile: File, startChar: Long, charCount: Int): String {
+        if (charCount <= 0) return ""
+        val charBuffer = CharArray(charCount)
+        txtFile.bufferedReader(Charsets.UTF_8).use { reader ->
+            var remainingSkip = startChar
+            while (remainingSkip > 0L) {
+                val skipped = reader.skip(remainingSkip)
+                if (skipped > 0L) {
+                    remainingSkip -= skipped
+                } else {
+                    if (reader.read() == -1) return ""
+                    remainingSkip--
+                }
+            }
+            var totalRead = 0
+            while (totalRead < charCount) {
+                val readChars = reader.read(charBuffer, totalRead, charCount - totalRead)
+                if (readChars <= 0) break
+                totalRead += readChars
+            }
+            return if (totalRead > 0) String(charBuffer, 0, totalRead) else ""
+        }
     }
 
     fun extractTxtChapters(txtFile: File): List<BookChapter> {
@@ -274,6 +296,8 @@ object TxtBookParser {
                     currentOffset += currentLine.length + 1L
                 }
             }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed scanning TXT chapters for ${txtFile.name}", e)
         }
         val totalLength = currentOffset
 
@@ -314,20 +338,22 @@ object TxtBookParser {
     }
 
     fun saveChaptersIndexCache(txtFile: File, chapters: List<BookChapter>) {
-        runCatching {
-            val cacheFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx")
-            val tmpFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        val cacheFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx")
+        val tmpFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx.tmp")
+        try {
             tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
                 chapters.forEach { ch ->
-                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ')
-                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ')
+                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
                     writer.write("${ch.number}\t$cleanHref\t$cleanTitle\t${ch.durationLabel}\n")
                 }
             }
             if (!tmpFile.renameTo(cacheFile)) {
                 tmpFile.copyTo(cacheFile, overwrite = true)
-                tmpFile.delete()
             }
+        } catch (_: Exception) {
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
         }
     }
 }

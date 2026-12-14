@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.vietreader.tts.MainActivity
@@ -22,25 +21,11 @@ class ReadingReminderReceiver : BroadcastReceiver() {
         const val ACTION_TRIGGER_REMINDER = "com.vietreader.tts.action.TRIGGER_REMINDER"
         const val CHANNEL_ID = "wordwave_reading_reminder_channel"
         const val NOTIFICATION_ID = 3003
+        private const val RESCHEDULE_COOLDOWN_MS = 60_000L
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON") {
-            Log.i(TAG, "Device rebooted: restoring reading reminder schedule")
-            val storage = WordwaveLocalStorage(context)
-            val settings = storage.loadAppSettings()
-            ReadingReminderScheduler.scheduleReminder(
-                context = context,
-                enabled = settings.reminderEnabled,
-                hour = settings.reminderHour,
-                minute = settings.reminderMinute,
-                days = settings.reminderDays
-            )
-            return
-        }
-
         if (action != ACTION_TRIGGER_REMINDER) return
 
         Log.i(TAG, "Received reminder trigger broadcast")
@@ -48,13 +33,15 @@ class ReadingReminderReceiver : BroadcastReceiver() {
         val storage = WordwaveLocalStorage(context)
         val settings = storage.loadAppSettings()
 
-        // Re-schedule for next day regardless of whether today fired
+        // Re-schedule with a cooldown floor so an early-firing alarm never re-triggers within the same minute.
+        val nowMillis = System.currentTimeMillis()
         ReadingReminderScheduler.scheduleReminder(
             context = context,
             enabled = settings.reminderEnabled,
             hour = settings.reminderHour,
             minute = settings.reminderMinute,
-            days = settings.reminderDays
+            days = settings.reminderDays,
+            minTriggerMillis = nowMillis + RESCHEDULE_COOLDOWN_MS
         )
 
         if (!settings.reminderEnabled) {
@@ -62,19 +49,9 @@ class ReadingReminderReceiver : BroadcastReceiver() {
             return
         }
 
-        // Check if today matches selected days of week
-        // 1 = Monday, 2 = Tuesday, ... 7 = Sunday
-        val calendar = Calendar.getInstance()
-        val currentDay = when (calendar.get(Calendar.DAY_OF_WEEK)) {
-            Calendar.MONDAY -> 1
-            Calendar.TUESDAY -> 2
-            Calendar.WEDNESDAY -> 3
-            Calendar.THURSDAY -> 4
-            Calendar.FRIDAY -> 5
-            Calendar.SATURDAY -> 6
-            Calendar.SUNDAY -> 7
-            else -> 1
-        }
+        val currentDay = ReadingReminderScheduler.calendarDayToIsoDay(
+            Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        )
 
         if (currentDay !in settings.reminderDays) {
             Log.d(TAG, "Today (day $currentDay) is not in selected reminder days: ${settings.reminderDays}")
@@ -88,17 +65,15 @@ class ReadingReminderReceiver : BroadcastReceiver() {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Nhắc nhở đọc sách",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Thông báo nhắc nhở rèn luyện thói quen đọc sách hàng ngày"
-                enableVibration(true)
-            }
-            notificationManager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Nhắc nhở đọc sách",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Thông báo nhắc nhở rèn luyện thói quen đọc sách hàng ngày"
+            enableVibration(true)
         }
+        notificationManager.createNotificationChannel(channel)
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -110,9 +85,12 @@ class ReadingReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val largeIcon = runCatching {
+        val largeIcon = try {
             BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
-        }.getOrNull()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to decode reminder notification icon", e)
+            null
+        }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -130,6 +108,10 @@ class ReadingReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(NOTIFICATION_ID, notification)
+        try {
+            notificationManager.notify(NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "POST_NOTIFICATIONS permission not granted", e)
+        }
     }
 }

@@ -37,7 +37,7 @@ interface BookRepository {
     fun selectBookForDetail(bookId: String)
     fun setReaderMode(mode: ReaderMode)
     fun selectBookForPlayback(bookId: String)
-    fun selectChapterForPlayback(bookId: String, chapterNumber: Int)
+    fun selectChapterForPlayback(bookId: String, chapterNumber: Int, initialSentenceIndex: Int? = null)
     fun togglePlayPause()
     fun resumePlayback()
     fun pausePlayback()

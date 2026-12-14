@@ -75,11 +75,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +95,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -106,9 +105,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
-import com.vietreader.tts.data.parser.VietnameseSentenceTokenizer
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.ReaderMode
@@ -116,6 +116,7 @@ import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.TranscriptSentence
 import com.vietreader.tts.ui.components.ExpandedAudioControllerBar
 import com.vietreader.tts.ui.components.ReaderTopBar
+import com.vietreader.tts.ui.components.VoicePickerSheetContent
 import com.vietreader.tts.ui.components.SleepTimerSheetContent
 import com.vietreader.tts.ui.theme.HeadlineSerifFamily
 import com.vietreader.tts.ui.theme.HighlightBg
@@ -144,7 +145,6 @@ fun ReaderRoute(
     initialMode: ReaderMode? = null,
     viewModel: ReaderViewModel = viewModel(),
     onBackClick: () -> Unit = {},
-    onOpenBookDetailToc: (String) -> Unit = {},
     onNavigateToVoiceManagement: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {}
 ) {
@@ -157,7 +157,7 @@ fun ReaderRoute(
         }
     }
 
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     ReaderScreen(
         uiState = uiState,
@@ -195,6 +195,8 @@ fun ReaderRoute(
         onNavigateToSettings = onNavigateToSettings,
         onPrevChapterClick = viewModel::onPreviousChapterClick,
         onNextChapterClick = viewModel::onNextChapterClick,
+        onOpenVoiceSheet = viewModel::onOpenVoiceSheet,
+        onDismissVoiceSheet = viewModel::onDismissVoiceSheet,
         onDecreaseDrivingFontSize = viewModel::onDecreaseDrivingFontSize,
         onIncreaseDrivingFontSize = viewModel::onIncreaseDrivingFontSize
     )
@@ -245,6 +247,8 @@ fun ReaderScreen(
     onNavigateToSettings: () -> Unit = {},
     onPrevChapterClick: () -> Unit = {},
     onNextChapterClick: () -> Unit = {},
+    onOpenVoiceSheet: () -> Unit = {},
+    onDismissVoiceSheet: () -> Unit = {},
     onDecreaseDrivingFontSize: () -> Unit = {},
     onIncreaseDrivingFontSize: () -> Unit = {}
 ) {
@@ -258,26 +262,25 @@ fun ReaderScreen(
     )
     val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestActiveSentenceIndex by rememberUpdatedState(uiState.playbackState.activeSentenceIndex)
+    val latestAutoScrollEnabled by rememberUpdatedState(uiState.isAutoScrollEnabled)
+    val latestReaderMode by rememberUpdatedState(uiState.readerMode)
 
     // Scroll tức thời tới đúng vị trí câu khi chuyển chương hoặc khi câu vừa nạp xong (0ms, không animation trôi)
     LaunchedEffect(uiState.currentChapterNumber, uiState.playbackState.bookId, uiState.sentences.size) {
-        val targetSentence = uiState.playbackState.activeSentenceIndex
+        val targetSentence = latestActiveSentenceIndex
         val targetIndex = if (targetSentence > 0 && uiState.sentences.isNotEmpty()) (targetSentence + 1).coerceAtLeast(0) else 0
         listState.scrollToItem(targetIndex)
     }
 
     // Re-sync scroll position immediately when returning to the app from background / Lock Screen
-    DisposableEffect(
-        lifecycleOwner,
-        uiState.isAutoScrollEnabled,
-        uiState.readerMode
-    ) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME &&
-                uiState.isAutoScrollEnabled &&
-                uiState.readerMode == ReaderMode.READ_ALONG
+                latestAutoScrollEnabled &&
+                latestReaderMode == ReaderMode.READ_ALONG
             ) {
-                val targetIdx = (uiState.playbackState.activeSentenceIndex + 1).coerceAtLeast(0)
+                val targetIdx = (latestActiveSentenceIndex + 1).coerceAtLeast(0)
                 coroutineScope.launch {
                     runCatching { listState.scrollToItem(targetIdx) }
                 }
@@ -412,6 +415,7 @@ fun ReaderScreen(
                         onTocClick = onTocClick,
                         onBookmarkClick = onBookmarkClick,
                         isLandscape = isLandscape,
+                        onOpenVoicePicker = onOpenVoiceSheet,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
 
@@ -525,6 +529,27 @@ fun ReaderScreen(
                     onToggleStopAtEndOfChapter = onToggleStopAtEndOfChapter,
                     onSelectMinutes = onSelectSleepTimerMinutes,
                     onClose = onDismissSleepTimerSheet
+                )
+            }
+        }
+
+        if (uiState.isVoiceSheetVisible) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = onDismissVoiceSheet,
+                sheetState = sheetState,
+                containerColor = SurfaceContainerLowest,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            ) {
+                VoicePickerSheetContent(
+                    voiceItems = uiState.availableVoiceItems,
+                    selectedVoiceName = uiState.playbackState.voiceName,
+                    onSelectVoice = { item -> onSelectVoice(item.name) },
+                    onManageAllVoicesClick = {
+                        onDismissVoiceSheet()
+                        onNavigateToVoiceManagement()
+                    },
+                    onClose = onDismissVoiceSheet
                 )
             }
         }

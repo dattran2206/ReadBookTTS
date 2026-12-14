@@ -1,6 +1,8 @@
 package com.vietreader.tts.ui.settings
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.auth.UserRecoverableAuthException
@@ -12,8 +14,11 @@ import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.SettingsSheetType
+import com.vietreader.tts.domain.model.VoiceInstallStatus
 import com.vietreader.tts.domain.model.VoiceItem
+import com.vietreader.tts.domain.model.distinctForMiniPlayer
 import com.vietreader.tts.domain.repository.BookRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -36,7 +41,7 @@ class SettingsViewModel(
         repository.appSettings,
         repository.voiceItems,
         repository.pronunciationRules,
-        repository.playbackState,
+        repository.playbackState.distinctForMiniPlayer(),
         repository.books,
         activeSheetFlow
     ) { flows ->
@@ -50,7 +55,11 @@ class SettingsViewModel(
         val books = flows[4] as List<Book>
         val sheet = flows[5] as SettingsSheetType
 
-        val storageSummary = "${voices.size} gói giọng hệ thống có sẵn"
+        val installedCount = voices.count {
+            it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
+                it.installStatus == VoiceInstallStatus.DOWNLOADED
+        }
+        val storageSummary = "$installedCount/${voices.size} gói giọng đã sẵn sàng"
         val bookmarksCount = books.sumOf { it.bookmarks.size }
 
         SettingsUiState(
@@ -152,12 +161,68 @@ class SettingsViewModel(
         repository.updateBackupAccountEmail(email)
     }
 
-    suspend fun exportBackupJsonAsync(): String = withContext(Dispatchers.IO) {
-        repository.exportBackupJson()
+    fun exportBackupToUri(
+        context: Context,
+        uri: Uri,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val resolver = context.applicationContext.contentResolver
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val json = repository.exportBackupJson()
+                    val output = resolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Không thể mở tệp để xuất sao lưu")
+                    output.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                    Result.success("Xuất tệp sao lưu thành công!")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            onResult(result)
+        }
     }
 
-    suspend fun restoreBackupFromJsonAsync(json: String): Result<String> = withContext(Dispatchers.IO) {
-        repository.restoreBackupFromJson(json)
+    fun importBackupFromUri(
+        context: Context,
+        uri: Uri,
+        onResult: (Result<String>) -> Unit
+    ) {
+        val resolver = context.applicationContext.contentResolver
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val maxBytes = 10 * 1024 * 1024
+                    val jsonBytes = resolver.openInputStream(uri)?.use { input ->
+                        val buffer = ByteArray(16 * 1024)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IllegalArgumentException("Tệp sao lưu vượt quá giới hạn 10MB")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("Không thể mở tệp sao lưu")
+                    val json = String(jsonBytes, Charsets.UTF_8)
+                    repository.restoreBackupFromJson(json)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            onResult(result)
+        }
     }
 
     fun getBackupStats(): Triple<Int, Int, Int> = repository.getBackupStats()

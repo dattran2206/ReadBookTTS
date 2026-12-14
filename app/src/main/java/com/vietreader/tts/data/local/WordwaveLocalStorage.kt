@@ -24,6 +24,8 @@ import com.vietreader.tts.domain.model.VoiceTuningSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 /**
  * Lightweight, fast local storage persisting imported books, reading progress, bookmarks,
@@ -33,10 +35,80 @@ class WordwaveLocalStorage(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("wordwave_preferences", Context.MODE_PRIVATE)
     private val stateFile = File(context.filesDir, "wordwave_library_state.json")
+    private val ioLock = Any()
 
     companion object {
         private const val TAG = "WordwaveLocalStorage"
         private val REMOVED_SAMPLE_IDS = setOf("demen", "sodo", "kieu", "tatden", "vangbong")
+
+        internal fun writeTextAtomically(dir: File, targetFile: File, content: String) {
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            val tmpFile = File(dir, "${targetFile.name}.${UUID.randomUUID()}.tmp")
+            var moved = false
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    fos.write(content.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    try {
+                        fos.fd.sync()
+                    } catch (_: Exception) {
+                        // Some virtual filesystems do not support fsync; flush is still completed.
+                    }
+                }
+                if (tmpFile.renameTo(targetFile)) {
+                    moved = true
+                } else {
+                    val backupFile = if (targetFile.exists()) {
+                        File(dir, "${targetFile.name}.${UUID.randomUUID()}.bak")
+                    } else null
+                    val backedUp = backupFile != null && targetFile.renameTo(backupFile)
+                    try {
+                        if (tmpFile.renameTo(targetFile)) {
+                            moved = true
+                            backupFile?.delete()
+                        } else {
+                            FileOutputStream(targetFile).use { fos ->
+                                fos.write(content.toByteArray(Charsets.UTF_8))
+                                fos.flush()
+                            }
+                            moved = true
+                            backupFile?.delete()
+                        }
+                    } catch (e: Exception) {
+                        if (backedUp && backupFile != null && !targetFile.exists()) {
+                            backupFile.renameTo(targetFile)
+                        }
+                        throw e
+                    }
+                }
+            } finally {
+                if (!moved && tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        }
+
+        internal fun quarantineCorruptFile(targetFile: File): File? {
+            if (!targetFile.exists()) return null
+            val dir = targetFile.parentFile ?: return null
+            val corruptFile = File(dir, "${targetFile.name}.corrupt")
+            return try {
+                if (corruptFile.exists()) {
+                    corruptFile.delete()
+                }
+                if (targetFile.renameTo(corruptFile)) {
+                    corruptFile
+                } else {
+                    targetFile.copyTo(corruptFile, overwrite = true)
+                    corruptFile
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed quarantining corrupt state file: ${e.message}")
+                null
+            }
+        }
     }
 
     data class ReadingStatsSnapshot(
@@ -45,10 +117,10 @@ class WordwaveLocalStorage(private val context: Context) {
         val streakLastRecordedDate: String
     )
 
-    fun loadBooks(): List<Book> {
+    fun loadBooks(): List<Book> = synchronized(ioLock) {
         if (!stateFile.exists()) return emptyList()
 
-        return runCatching {
+        return try {
             val root = JSONObject(stateFile.readText(Charsets.UTF_8))
             val booksArray = root.optJSONArray("books") ?: return emptyList()
             val loadedBooks = mutableListOf<Book>()
@@ -163,11 +235,15 @@ class WordwaveLocalStorage(private val context: Context) {
                 saveBooks(loadedBooks)
             }
             loadedBooks
-        }.getOrElse { emptyList() }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed loading library state JSON; quarantining corrupt file", e)
+            quarantineCorruptFile(stateFile)
+            emptyList()
+        }
     }
 
-    fun saveBooks(books: List<Book>) {
-        runCatching {
+    fun saveBooks(books: List<Book>) = synchronized(ioLock) {
+        try {
             val booksArray = JSONArray()
             for (book in books) {
                 val obj = JSONObject().apply {
@@ -222,13 +298,8 @@ class WordwaveLocalStorage(private val context: Context) {
             val root = JSONObject().apply {
                 put("books", booksArray)
             }
-            val tmpFile = File(context.filesDir, "wordwave_library_state.json.tmp")
-            tmpFile.writeText(root.toString(), Charsets.UTF_8)
-            if (!tmpFile.renameTo(stateFile)) {
-                stateFile.writeText(root.toString(), Charsets.UTF_8)
-                tmpFile.delete()
-            }
-        }.onFailure { err ->
+            writeTextAtomically(context.filesDir, stateFile, root.toString())
+        } catch (err: Exception) {
             Log.w(TAG, "Failed saving books state", err)
         }
     }
@@ -420,7 +491,7 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun loadPronunciationRules(): List<PronunciationRule> {
         val rawJson = prefs.getString("pronunciation_rules_v1", null) ?: return emptyList()
-        return runCatching {
+        return try {
             val array = JSONArray(rawJson)
             val list = mutableListOf<PronunciationRule>()
             for (i in 0 until array.length()) {
@@ -438,7 +509,10 @@ class WordwaveLocalStorage(private val context: Context) {
                 }
             }
             list
-        }.getOrElse { emptyList() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed parsing pronunciation rules JSON", e)
+            emptyList()
+        }
     }
 
     fun savePronunciationRules(rules: List<PronunciationRule>) {
@@ -454,6 +528,8 @@ class WordwaveLocalStorage(private val context: Context) {
                 )
             }
             prefs.edit().putString("pronunciation_rules_v1", array.toString()).apply()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed saving pronunciation rules", e)
         }
     }
 
@@ -488,7 +564,7 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun loadCustomAmbientTracks(): List<AmbientTrack> {
         val rawJson = prefs.getString("custom_ambient_tracks_v1", null) ?: return emptyList()
-        return runCatching {
+        return try {
             val array = JSONArray(rawJson)
             val list = mutableListOf<AmbientTrack>()
             for (i in 0 until array.length()) {
@@ -509,7 +585,10 @@ class WordwaveLocalStorage(private val context: Context) {
                 )
             }
             list
-        }.getOrElse { emptyList() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed parsing custom ambient tracks JSON", e)
+            emptyList()
+        }
     }
 
     fun saveCustomAmbientTracks(tracks: List<AmbientTrack>) {
@@ -528,6 +607,8 @@ class WordwaveLocalStorage(private val context: Context) {
                 )
             }
             prefs.edit().putString("custom_ambient_tracks_v1", array.toString()).apply()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed saving custom ambient tracks", e)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.vietreader.tts.ui.library
 
+import androidx.compose.runtime.Immutable
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.LibraryFilter
 import com.vietreader.tts.domain.model.LibrarySortOption
@@ -8,6 +9,7 @@ import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.ui.components.AppBottomTab
 import com.vietreader.tts.ui.components.FilterChipUiModel
 
+@Immutable
 data class LibraryUiState(
     val allBooksCount: Int = 0,
     val displayedBooks: List<Book> = emptyList(),

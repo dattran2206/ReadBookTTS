@@ -71,6 +71,50 @@ class CloudSyncCoordinator(
         private const val MAX_CLOUD_BOOK_BYTES = 80L * 1024L * 1024L
         private const val STREAM_BUFFER_SIZE = 64 * 1024
         private val ALLOWED_EXTENSIONS = setOf("epub", "pdf", "txt")
+
+        internal fun parseRestoredSettings(
+            sObj: JSONObject,
+            currentSettings: AppSettings,
+            backupTimestamp: Long,
+            fallbackEmail: String
+        ): AppSettings {
+            val themeName = sObj.optString("themeMode", ReadingThemeMode.IVORY.name)
+            val theme = runCatching { ReadingThemeMode.valueOf(themeName) }.getOrDefault(ReadingThemeMode.IVORY)
+            val highlightName = sObj.optString("highlightLevel", HighlightLevel.SENTENCE.name)
+            val highlight = runCatching { HighlightLevel.valueOf(highlightName) }.getOrDefault(HighlightLevel.SENTENCE)
+            val reminderDaysArray = sObj.optJSONArray("reminderDays")
+            val rawDays = if (reminderDaysArray != null && reminderDaysArray.length() > 0) {
+                (0 until reminderDaysArray.length()).mapNotNull { idx ->
+                    runCatching { reminderDaysArray.getInt(idx) }.getOrNull()
+                }.filter { it in 1..7 }.toSet()
+            } else {
+                emptySet()
+            }
+            val daysSet = rawDays.ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) }
+            val email = sObj.optString("backupAccountEmail", fallbackEmail)
+            val rawSpeed = sObj.optDouble("defaultSpeed", currentSettings.defaultSpeed.toDouble()).toFloat()
+            val safeSpeed = if (rawSpeed.isFinite()) rawSpeed.coerceIn(0.75f, 2.0f) else currentSettings.defaultSpeed
+
+            return currentSettings.copy(
+                userName = sObj.optString("userName", currentSettings.userName).trim().ifBlank { currentSettings.userName },
+                userRoleBadge = sObj.optString("userRoleBadge", currentSettings.userRoleBadge).trim().ifBlank { currentSettings.userRoleBadge },
+                themeMode = theme,
+                fontSizePx = sObj.optInt("fontSizePx", currentSettings.fontSizePx).coerceIn(14, 24),
+                drivingFontSizeSp = sObj.optInt("drivingFontSizeSp", currentSettings.drivingFontSizeSp).coerceIn(24, 52),
+                autoScrollEnabled = sObj.optBoolean("autoScrollEnabled", currentSettings.autoScrollEnabled),
+                keepScreenOn = sObj.optBoolean("keepScreenOn", currentSettings.keepScreenOn),
+                stopAtEndOfChapter = sObj.optBoolean("stopAtEndOfChapter", currentSettings.stopAtEndOfChapter),
+                defaultSpeed = safeSpeed,
+                reminderEnabled = sObj.optBoolean("reminderEnabled", currentSettings.reminderEnabled),
+                reminderHour = sObj.optInt("reminderHour", currentSettings.reminderHour).coerceIn(0, 23),
+                reminderMinute = sObj.optInt("reminderMinute", currentSettings.reminderMinute).coerceIn(0, 59),
+                reminderDays = daysSet,
+                defaultSleepTimerMinutes = sObj.optInt("defaultSleepTimerMinutes", currentSettings.defaultSleepTimerMinutes).coerceIn(0, 480),
+                highlightLevel = highlight,
+                backupAccountEmail = email.ifBlank { currentSettings.backupAccountEmail },
+                lastBackupTimestamp = if (backupTimestamp > 0L) backupTimestamp else currentSettings.lastBackupTimestamp
+            )
+        }
     }
 
     fun computeFileSha256(file: File): String {
@@ -426,44 +470,14 @@ class CloudSyncCoordinator(
         // 1. Restore AppSettings
         var updatedSettings = currentSettings
         root.optJSONObject("appSettings")?.let { sObj ->
-            val themeName = sObj.optString("themeMode", ReadingThemeMode.IVORY.name)
-            val theme = runCatching { ReadingThemeMode.valueOf(themeName) }.getOrDefault(ReadingThemeMode.IVORY)
-            val highlightName = sObj.optString("highlightLevel", HighlightLevel.SENTENCE.name)
-            val highlight = runCatching { HighlightLevel.valueOf(highlightName) }.getOrDefault(HighlightLevel.SENTENCE)
-            val reminderDaysArray = sObj.optJSONArray("reminderDays")
-            val daysSet = if (reminderDaysArray != null && reminderDaysArray.length() > 0) {
-                (0 until reminderDaysArray.length()).map { reminderDaysArray.getInt(it) }.toSet()
-            } else {
-                setOf(1, 2, 3, 4, 5, 6, 7)
-            }
-            val email = sObj.optString("backupAccountEmail", root.optString("backupAccountEmail", ""))
-
-            updatedSettings = currentSettings.copy(
-                userName = sObj.optString("userName", currentSettings.userName),
-                userRoleBadge = sObj.optString("userRoleBadge", currentSettings.userRoleBadge),
-                themeMode = theme,
-                fontSizePx = sObj.optInt("fontSizePx", currentSettings.fontSizePx),
-                drivingFontSizeSp = sObj.optInt("drivingFontSizeSp", currentSettings.drivingFontSizeSp).coerceIn(24, 52),
-                autoScrollEnabled = sObj.optBoolean("autoScrollEnabled", currentSettings.autoScrollEnabled),
-                keepScreenOn = sObj.optBoolean("keepScreenOn", currentSettings.keepScreenOn),
-                stopAtEndOfChapter = sObj.optBoolean("stopAtEndOfChapter", currentSettings.stopAtEndOfChapter),
-                defaultSpeed = sObj.optDouble("defaultSpeed", currentSettings.defaultSpeed.toDouble()).toFloat(),
-                reminderEnabled = sObj.optBoolean("reminderEnabled", currentSettings.reminderEnabled),
-                reminderHour = sObj.optInt("reminderHour", currentSettings.reminderHour),
-                reminderMinute = sObj.optInt("reminderMinute", currentSettings.reminderMinute),
-                reminderDays = daysSet,
-                defaultSleepTimerMinutes = sObj.optInt("defaultSleepTimerMinutes", currentSettings.defaultSleepTimerMinutes),
-                highlightLevel = highlight,
-                backupAccountEmail = email.ifBlank { currentSettings.backupAccountEmail },
-                lastBackupTimestamp = if (backupTimestamp > 0L) backupTimestamp else currentSettings.lastBackupTimestamp
-            )
+            updatedSettings = parseRestoredSettings(sObj, currentSettings, backupTimestamp, root.optString("backupAccountEmail", ""))
         }
 
         // 2. Restore Reading Stats
         val restoredStats = root.optJSONObject("readingStats")?.let { stObj ->
             WordwaveLocalStorage.ReadingStatsSnapshot(
-                totalReadingSeconds = stObj.optLong("totalReadingSeconds", 0L),
-                currentStreakDays = stObj.optInt("currentStreakDays", 0),
+                totalReadingSeconds = stObj.optLong("totalReadingSeconds", 0L).coerceAtLeast(0L),
+                currentStreakDays = stObj.optInt("currentStreakDays", 0).coerceAtLeast(0),
                 streakLastRecordedDate = stObj.optString("streakLastRecordedDate", "")
             )
         }
@@ -472,10 +486,14 @@ class CloudSyncCoordinator(
         var restoredTuning: VoiceTuningSettings? = null
         var restoredDefaultVoiceId: String? = null
         root.optJSONObject("voiceTuning")?.let { tObj ->
+            val rawSpeed = tObj.optDouble("speed", 1.15).toFloat()
+            val safeSpeed = if (rawSpeed.isFinite()) rawSpeed.coerceIn(0.5f, 2.5f) else 1.15f
+            val rawPause = tObj.optDouble("sentencePauseSeconds", 0.4).toFloat()
+            val safePause = if (rawPause.isFinite()) rawPause.coerceIn(0.0f, 3.0f) else 0.4f
             restoredTuning = VoiceTuningSettings(
-                speed = tObj.optDouble("speed", 1.15).toFloat(),
-                pitch = tObj.optInt("pitch", 0),
-                sentencePauseSeconds = tObj.optDouble("sentencePauseSeconds", 0.4).toFloat()
+                speed = safeSpeed,
+                pitch = tObj.optInt("pitch", 0).coerceIn(-8, 8),
+                sentencePauseSeconds = safePause
             )
             restoredDefaultVoiceId = tObj.optString("defaultVoiceId").takeIf { it.isNotBlank() }
         }
@@ -597,6 +615,7 @@ class CloudSyncCoordinator(
                         throw SecurityException("Invalid destination book path: ${destFile.canonicalPath}")
                     }
 
+                    var createdCoverPath: String? = null
                     try {
                         performDownload(resolvedDriveId, destFile)
                         val (resolvedVoiceName, resolvedVoiceRegion) = resolveVoiceMetadata(
@@ -628,6 +647,7 @@ class CloudSyncCoordinator(
                                 defaultVoiceRegion = resolvedVoiceRegion
                             )
                         }
+                        createdCoverPath = parsedBook.coverImagePath
                         val restoredBook = applyBackedUpProgressToBook(
                             book = parsedBook.copy(
                                 title = bObj.optString("title", parsedBook.title).ifBlank { parsedBook.title },
@@ -645,11 +665,11 @@ class CloudSyncCoordinator(
                         downloadedBooksCount++
                         restoredBooksCount++
                     } catch (ce: CancellationException) {
-                        if (destFile.exists()) destFile.delete()
+                        cleanupPartialRestoredBookFiles(destFile, createdCoverPath)
                         throw ce
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed downloading/parsing restored book '$title': ${e.message}", e)
-                        if (destFile.exists()) destFile.delete()
+                        cleanupPartialRestoredBookFiles(destFile, createdCoverPath)
                         missingBookFilesCount++
                     }
                 } else {
@@ -871,5 +891,19 @@ class CloudSyncCoordinator(
             suffix++
         }
         return candidate
+    }
+
+    private fun cleanupPartialRestoredBookFiles(destFile: File, coverPath: String?) {
+        runCatching {
+            if (destFile.exists()) destFile.delete()
+            val idx1 = File(destFile.parentFile, "${destFile.nameWithoutExtension}.chapters.v2.idx")
+            if (idx1.exists()) idx1.delete()
+            val idx2 = File("${destFile.absolutePath}.chapters.v2.idx")
+            if (idx2.exists()) idx2.delete()
+            if (!coverPath.isNullOrBlank()) {
+                val coverFile = File(coverPath)
+                if (coverFile.exists()) coverFile.delete()
+            }
+        }
     }
 }

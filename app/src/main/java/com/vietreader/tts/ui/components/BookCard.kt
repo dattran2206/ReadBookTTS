@@ -1,6 +1,5 @@
 package com.vietreader.tts.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,7 +27,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,7 +36,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +44,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.BookFormat
-import java.io.File
 import com.vietreader.tts.ui.theme.Amber200
 import com.vietreader.tts.ui.theme.OnSurface
 import com.vietreader.tts.ui.theme.OnSurfaceVariant
@@ -401,20 +400,19 @@ fun BookCoverBackdrop(
     modifier: Modifier = Modifier
 ) {
     if (coverImagePath.isNullOrBlank()) return
-    val imageBitmap = remember(coverImagePath) {
-        runCatching {
-            val file = File(coverImagePath)
-            if (file.exists()) {
-                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-            } else {
-                null
-            }
-        }.getOrNull()
+    val imageBitmap by produceState<ImageBitmap?>(
+        initialValue = CoverBitmapCache.getCached(coverImagePath),
+        key1 = coverImagePath
+    ) {
+        if (value == null) {
+            value = CoverBitmapCache.loadCover(coverImagePath)
+        }
     }
-    if (imageBitmap != null) {
+    val loadedBitmap = imageBitmap
+    if (loadedBitmap != null) {
         Box(modifier = modifier) {
             Image(
-                bitmap = imageBitmap,
+                bitmap = loadedBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

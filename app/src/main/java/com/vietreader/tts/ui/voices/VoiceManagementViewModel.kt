@@ -3,14 +3,19 @@ package com.vietreader.tts.ui.voices
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vietreader.tts.data.repository.BookRepositoryImpl
+import com.vietreader.tts.domain.model.AiVoiceEngineType
 import com.vietreader.tts.domain.model.PlaybackState
+import com.vietreader.tts.domain.model.VoiceCategoryFilter
 import com.vietreader.tts.domain.model.VoiceDownloadFilter
+import com.vietreader.tts.domain.model.VoiceGenderFilter
 import com.vietreader.tts.domain.model.VoiceGroup
 import com.vietreader.tts.domain.model.VoiceInstallStatus
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceRegionFilter
 import com.vietreader.tts.domain.model.VoiceTuningSettings
+import com.vietreader.tts.domain.model.distinctForMiniPlayer
 import com.vietreader.tts.domain.repository.BookRepository
+import com.vietreader.tts.domain.text.foldForSearch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,8 +28,12 @@ class VoiceManagementViewModel(
 ) : ViewModel() {
 
     private data class VoiceScreenControls(
+        val selectedCategoryFilter: VoiceCategoryFilter = VoiceCategoryFilter.ALL,
         val selectedDownloadFilter: VoiceDownloadFilter = VoiceDownloadFilter.ALL,
         val selectedRegionFilter: VoiceRegionFilter = VoiceRegionFilter.ALL,
+        val selectedGenderFilter: VoiceGenderFilter = VoiceGenderFilter.ALL,
+        val searchQuery: String = "",
+        val userToggledCollapsed: Map<VoiceGroup, Boolean> = emptyMap(),
         val isTuningSheetVisible: Boolean = false,
         val voicePendingDelete: VoiceItem? = null
     )
@@ -34,7 +43,7 @@ class VoiceManagementViewModel(
     val uiState: StateFlow<VoiceManagementUiState> = combine(
         repository.voiceItems,
         repository.voiceTuningSettings,
-        repository.playbackState,
+        repository.playbackState.distinctForMiniPlayer(),
         repository.previewingVoiceId,
         controls
     ) { flows ->
@@ -45,8 +54,25 @@ class VoiceManagementViewModel(
         val previewingVoiceId = flows[3] as String?
         val ctrl = flows[4] as VoiceScreenControls
 
+        val activeVoice = voices.firstOrNull { it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT }
+            ?: voices.firstOrNull { it.isDefault }
+
+        val normalizedQuery = ctrl.searchQuery.trim().foldForSearch()
+        val hasActiveFilter = normalizedQuery.isNotEmpty() ||
+            ctrl.selectedCategoryFilter != VoiceCategoryFilter.ALL ||
+            ctrl.selectedDownloadFilter != VoiceDownloadFilter.ALL ||
+            ctrl.selectedRegionFilter != VoiceRegionFilter.ALL ||
+            ctrl.selectedGenderFilter != VoiceGenderFilter.ALL
+
         val filteredVoices = voices.filter { item ->
-            when (ctrl.selectedDownloadFilter) {
+            val matchesCategory = when (ctrl.selectedCategoryFilter) {
+                VoiceCategoryFilter.ALL -> true
+                VoiceCategoryFilter.VIENEU -> item.group == VoiceGroup.VIENEU_BILINGUAL
+                VoiceCategoryFilter.AI_STANDARD ->
+                    item.group == VoiceGroup.AI_HIGH_QUALITY || item.group == VoiceGroup.ENGLISH_HELPER
+                VoiceCategoryFilter.SYSTEM -> item.group == VoiceGroup.SYSTEM
+            }
+            val matchesDownload = when (ctrl.selectedDownloadFilter) {
                 VoiceDownloadFilter.ALL -> true
                 VoiceDownloadFilter.DOWNLOADED ->
                     item.installStatus == VoiceInstallStatus.DOWNLOADED ||
@@ -55,6 +81,23 @@ class VoiceManagementViewModel(
                     item.installStatus == VoiceInstallStatus.NOT_DOWNLOADED ||
                         item.installStatus == VoiceInstallStatus.DOWNLOADING
             }
+            val matchesRegion = when (ctrl.selectedRegionFilter) {
+                VoiceRegionFilter.ALL -> true
+                VoiceRegionFilter.NORTH -> item.region.contains("Bắc", ignoreCase = true)
+                VoiceRegionFilter.CENTER -> item.region.contains("Trung", ignoreCase = true)
+                VoiceRegionFilter.SOUTH -> item.region.contains("Nam", ignoreCase = true)
+            }
+            val matchesGender = when (ctrl.selectedGenderFilter) {
+                VoiceGenderFilter.ALL -> true
+                VoiceGenderFilter.FEMALE -> item.gender.contains("Nữ", ignoreCase = true)
+                VoiceGenderFilter.MALE -> item.gender.contains("Nam", ignoreCase = true)
+            }
+            val matchesQuery = normalizedQuery.isEmpty() ||
+                item.name.foldForSearch().contains(normalizedQuery) ||
+                item.region.foldForSearch().contains(normalizedQuery) ||
+                item.qualityLabel.foldForSearch().contains(normalizedQuery)
+
+            matchesCategory && matchesDownload && matchesRegion && matchesGender && matchesQuery
         }
 
         val grouped = linkedMapOf<VoiceGroup, List<VoiceItem>>()
@@ -62,7 +105,7 @@ class VoiceManagementViewModel(
             val groupItems = filteredVoices
                 .filter { it.group == group }
                 .let { items ->
-                    if (group == VoiceGroup.AI_HIGH_QUALITY) {
+                    if (group == VoiceGroup.AI_HIGH_QUALITY || group == VoiceGroup.VIENEU_BILINGUAL) {
                         items.sortedWith(
                             compareBy<VoiceItem> { voice ->
                                 when (voice.installStatus) {
@@ -82,6 +125,20 @@ class VoiceManagementViewModel(
             }
         }
 
+        val collapsedGroups = if (hasActiveFilter) {
+            emptySet()
+        } else {
+            VoiceGroup.entries.filter { group ->
+                val explicit = ctrl.userToggledCollapsed[group]
+                if (explicit != null) {
+                    explicit
+                } else {
+                    group == VoiceGroup.AI_HIGH_QUALITY &&
+                        activeVoice?.group != VoiceGroup.AI_HIGH_QUALITY
+                }
+            }.toSet()
+        }
+
         val usedMb = voices
             .filter {
                 it.isAiVoice && (
@@ -89,16 +146,27 @@ class VoiceManagementViewModel(
                         it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT
                     )
             }
+            .distinctBy { it.storageKey }
             .sumOf { it.sizeMb }
 
+        val readyCount = voices.count {
+            it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
+                it.installStatus == VoiceInstallStatus.DOWNLOADED
+        }
+
         VoiceManagementUiState(
+            activeVoice = activeVoice,
             groupedVoices = grouped,
+            selectedCategoryFilter = ctrl.selectedCategoryFilter,
             selectedDownloadFilter = ctrl.selectedDownloadFilter,
             selectedRegionFilter = ctrl.selectedRegionFilter,
+            selectedGenderFilter = ctrl.selectedGenderFilter,
+            searchQuery = ctrl.searchQuery,
+            collapsedGroups = collapsedGroups,
             previewingVoiceId = previewingVoiceId,
             usedStorageMb = usedMb,
-            freeStorageLabel = "${voices.size} giọng đọc",
-            storageUsageRatio = (usedMb / 500f).coerceIn(0f, 1f),
+            freeStorageLabel = "$readyCount/${voices.size} giọng sẵn sàng",
+            storageUsageRatio = (usedMb / 1000f).coerceIn(0f, 1f),
             isTuningSheetVisible = ctrl.isTuningSheetVisible,
             tuningSettings = tuningSettings,
             voicePendingDelete = ctrl.voicePendingDelete,
@@ -110,12 +178,57 @@ class VoiceManagementViewModel(
         initialValue = VoiceManagementUiState()
     )
 
+    fun onSelectCategoryFilter(filter: VoiceCategoryFilter) {
+        controls.update { it.copy(selectedCategoryFilter = filter) }
+    }
+
     fun onSelectDownloadFilter(filter: VoiceDownloadFilter) {
         controls.update { it.copy(selectedDownloadFilter = filter) }
     }
 
     fun onSelectRegionFilter(filter: VoiceRegionFilter) {
-        controls.update { it.copy(selectedRegionFilter = filter) }
+        controls.update { current ->
+            val next = if (current.selectedRegionFilter == filter) VoiceRegionFilter.ALL else filter
+            current.copy(selectedRegionFilter = next)
+        }
+    }
+
+    fun onSelectGenderFilter(filter: VoiceGenderFilter) {
+        controls.update { current ->
+            val next = if (current.selectedGenderFilter == filter) VoiceGenderFilter.ALL else filter
+            current.copy(selectedGenderFilter = next)
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        controls.update { it.copy(searchQuery = query) }
+    }
+
+    fun onToggleGroupCollapsed(group: VoiceGroup) {
+        val activeGroup = repository.voiceItems.value.let { voices ->
+            (voices.firstOrNull { it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT }
+                ?: voices.firstOrNull { it.isDefault })?.group
+        }
+        controls.update { current ->
+            val defaultCollapsed =
+                group == VoiceGroup.AI_HIGH_QUALITY && activeGroup != VoiceGroup.AI_HIGH_QUALITY
+            val currentlyCollapsed = current.userToggledCollapsed[group] ?: defaultCollapsed
+            current.copy(
+                userToggledCollapsed = current.userToggledCollapsed + (group to !currentlyCollapsed)
+            )
+        }
+    }
+
+    fun onClearAllFilters() {
+        controls.update {
+            it.copy(
+                selectedCategoryFilter = VoiceCategoryFilter.ALL,
+                selectedDownloadFilter = VoiceDownloadFilter.ALL,
+                selectedRegionFilter = VoiceRegionFilter.ALL,
+                selectedGenderFilter = VoiceGenderFilter.ALL,
+                searchQuery = ""
+            )
+        }
     }
 
     fun onTogglePreviewVoice(voiceId: String) {
@@ -125,7 +238,15 @@ class VoiceManagementViewModel(
             repository.stopVoicePreview()
         } else {
             if (voice != null) {
-                val sampleQuote = "Xin chào, bạn đang nghe thử giọng đọc ${voice.name}. Chúc bạn có những giờ phút nghe sách thật thư giãn và trọn vẹn."
+                val shortName = voice.presetVoiceKey ?: voice.name
+                val sampleQuote = when (voice.engineType) {
+                    AiVoiceEngineType.KITTEN_EN ->
+                        "Hi, I'm $shortName, ready to read English passages smoothly."
+                    AiVoiceEngineType.VIENEU_V3_TURBO ->
+                        "Xin chào, tôi là $shortName. Ready to read books with you."
+                    AiVoiceEngineType.PIPER_VITS ->
+                        "Xin chào, tôi là $shortName. Chúc bạn đọc sách thật thư giãn."
+                }
                 val tuning = repository.voiceTuningSettings.value
                 repository.playVoicePreview(
                     sampleQuote = sampleQuote,
@@ -143,7 +264,7 @@ class VoiceManagementViewModel(
             ?: repository.voiceItems.value.firstOrNull()
         val voiceName = defaultVoice?.name ?: "Giọng hệ thống 1"
         repository.playVoicePreview(
-            sampleQuote = "Đang kiểm tra tốc độ đọc ${"%.2f".format(settings.speed)} lần và độ cao âm thanh của giọng đọc.",
+            sampleQuote = "Kiểm tra tốc độ đọc ${"%.2f".format(settings.speed)} lần và cao độ giọng nói.",
             voiceName = voiceName,
             speed = settings.speed,
             pitch = settings.pitch,

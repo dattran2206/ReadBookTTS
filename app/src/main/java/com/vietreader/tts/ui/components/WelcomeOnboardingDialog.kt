@@ -55,10 +55,10 @@ import com.vietreader.tts.ui.theme.SurfaceContainerLowest
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WelcomeOnboardingDialog(
-    initialName: String = "",
-    initialRole: String = "Độc giả",
     onConfirm: (name: String, role: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialName: String = "",
+    initialRole: String = "Độc giả"
 ) {
     var nameText by remember { mutableStateOf(initialName) }
     var selectedRole by remember { mutableStateOf(initialRole) }

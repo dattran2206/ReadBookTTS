@@ -9,6 +9,7 @@ import com.vietreader.tts.domain.model.BookDetailTab
 import com.vietreader.tts.domain.model.ReaderMode
 import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceInstallStatus
+import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceOption
 import com.vietreader.tts.domain.repository.BookRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,8 +25,7 @@ class BookDetailViewModel(
 
     private data class DetailControls(
         val selectedTab: BookDetailTab = BookDetailTab.CHAPTERS,
-        val isVoiceSheetVisible: Boolean = false,
-        val isAllChaptersDownloaded: Boolean = false
+        val isVoiceSheetVisible: Boolean = false
     )
 
     private val controls = MutableStateFlow(DetailControls())
@@ -40,11 +40,15 @@ class BookDetailViewModel(
             ?: books.firstOrNull()
             ?: Book.EMPTY
 
-        val installedVoiceOptions = voices
+        val installedVoiceItems = voices
             .filter {
-                it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
-                    it.installStatus == VoiceInstallStatus.DOWNLOADED
+                it.isSelectablePrimaryVoice && (
+                    it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
+                        it.installStatus == VoiceInstallStatus.DOWNLOADED
+                    )
             }
+            .ifEmpty { VoiceCatalog.defaultSystemVoiceItems }
+        val installedVoiceOptions = installedVoiceItems
             .map { it.toVoiceOption() }
             .ifEmpty { VoiceCatalog.defaultVoiceOptions }
 
@@ -52,8 +56,8 @@ class BookDetailViewModel(
             book = book,
             selectedTab = ctrl.selectedTab,
             voiceOptions = installedVoiceOptions,
-            isVoiceSheetVisible = ctrl.isVoiceSheetVisible,
-            isAllChaptersDownloaded = ctrl.isAllChaptersDownloaded
+            voiceItems = installedVoiceItems,
+            isVoiceSheetVisible = ctrl.isVoiceSheetVisible
         )
     }.stateIn(
         scope = viewModelScope,
@@ -112,8 +116,11 @@ class BookDetailViewModel(
     fun onBookmarkClick(bookmark: BookBookmark) {
         val currentBookId = repository.selectedBookIdForDetail.value
         repository.setReaderMode(ReaderMode.READ_ALONG)
-        repository.selectChapterForPlayback(currentBookId, bookmark.chapterNumber)
-        repository.selectSentence(bookmark.sentenceIndex)
+        repository.selectChapterForPlayback(
+            bookId = currentBookId,
+            chapterNumber = bookmark.chapterNumber,
+            initialSentenceIndex = bookmark.sentenceIndex
+        )
     }
 
     fun onDeleteBookmark(bookmarkId: String) {
@@ -126,9 +133,5 @@ class BookDetailViewModel(
         if (currentBookId.isNotBlank()) {
             repository.deleteBook(currentBookId)
         }
-    }
-
-    fun onDownloadAllClick() {
-        controls.update { it.copy(isAllChaptersDownloaded = !it.isAllChaptersDownloaded) }
     }
 }

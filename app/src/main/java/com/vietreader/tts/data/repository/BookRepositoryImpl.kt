@@ -20,12 +20,14 @@ import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.BookBookmark
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.ChapterStatus
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReaderMode
 import com.vietreader.tts.domain.model.ReadingThemeMode
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceGroup
 import com.vietreader.tts.domain.model.VoiceInstallStatus
@@ -116,6 +118,9 @@ class BookRepositoryImpl : BookRepository {
     private val _showOnboarding = MutableStateFlow(false)
     override val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
 
+    private val _chapterAudioCacheState = MutableStateFlow(ChapterAudioCacheState())
+    override val chapterAudioCacheState: StateFlow<ChapterAudioCacheState> = _chapterAudioCacheState.asStateFlow()
+
     private var ttsController: SystemTtsController? = null
     private var aiVoiceModelManager: AiVoiceModelManager? = null
     private var sherpaController: SherpaOnnxTtsController? = null
@@ -201,6 +206,7 @@ class BookRepositoryImpl : BookRepository {
                         existingItems = current
                     )
                 }
+                refreshVieNeuChapterCacheBanner()
 
                 val customTracks = storage.loadCustomAmbientTracks()
                 val allAmbientTracks = builtInTracks + customTracks
@@ -238,9 +244,21 @@ class BookRepositoryImpl : BookRepository {
                 modelManager = modelMgr,
                 textSanitizer = { raw, applyEnglishFallback ->
                     tts.prepareTextForSpeech(raw, applyEnglishFallback)
+                },
+                getSentencePauseMs = {
+                    (_voiceTuningSettings.value.sentencePauseSeconds * 1000f).toLong().coerceIn(0L, 2500L)
+                },
+                shouldPrewarmNextChapter = { !_appSettings.value.stopAtEndOfChapter },
+                loadNextChapterSentences = { bookId, nextChapterNumber ->
+                    loadChapterRawTextsForPrewarm(bookId, nextChapterNumber)
                 }
             )
             sherpaController = sherpa
+            repoScope.launch {
+                sherpa.vieNeuCacheState.collect { state ->
+                    _chapterAudioCacheState.value = state
+                }
+            }
 
             tts.onVoicesDiscovered = { discoveredVoices ->
                 val defaultVoiceId = storage.loadDefaultVoiceId()
@@ -283,11 +301,17 @@ class BookRepositoryImpl : BookRepository {
                             updatedSec = newSec
                             updatedProgress = newProgress
                             didUpdate = true
+                            val isBookmarkedNow = book.bookmarks.any {
+                                it.chapterNumber == book.currentChapterNumber && it.sentenceIndex == sentenceIndex
+                            }
                             current.copy(
                                 activeSentenceIndex = sentenceIndex,
                                 currentTime = formatSeconds(newSec),
                                 currentSeconds = newSec,
-                                progressPercent = newProgress
+                                progressPercent = newProgress,
+                                isBookmarked = isBookmarkedNow,
+                                activeWordStart = -1,
+                                activeWordEnd = -1
                             )
                         }
                         if (didUpdate) {
@@ -359,6 +383,12 @@ class BookRepositoryImpl : BookRepository {
 
             sherpa.onSentenceStart = handleSentenceStartCallback
             sherpa.onSentenceDone = handleSentenceDoneCallback
+            sherpa.onVieNeuSentenceActive = handleSentenceStartCallback
+            sherpa.onVieNeuChapterCompleted = {
+                repoScope.launch(Dispatchers.Main) {
+                    handleChapterCompleted()
+                }
+            }
             sherpa.onWordRange = { sentenceIndex, start, end ->
                 if (sentenceIndex >= 0) {
                     handleWordRangeCallback(sentenceIndex, start, end)
@@ -502,9 +532,12 @@ class BookRepositoryImpl : BookRepository {
             playbackSpeed = currentPlayback?.playbackSpeed ?: _appSettings.value.defaultSpeed,
             activeSentenceIndex = initialIndex,
             isBookmarked = isBookmarked,
+            activeWordStart = -1,
+            activeWordEnd = -1,
             coverGradient = selected.coverGradient,
             coverImagePath = selected.coverImagePath
         )
+        refreshVieNeuChapterCacheBanner()
     }
 
     override fun selectChapterForPlayback(bookId: String, chapterNumber: Int, initialSentenceIndex: Int?) {
@@ -786,6 +819,15 @@ class BookRepositoryImpl : BookRepository {
             }
 
             persistBooksAsync()
+            refreshVieNeuChapterCacheBanner()
+            resolveActiveVieNeuVoiceItem()?.let { vieNeuVoice ->
+                sherpaController?.pruneVieNeuCacheForPolicy(
+                    bookId = bookId,
+                    currentChapterNumber = chapterNumber,
+                    voiceId = vieNeuVoice.id,
+                    policy = _appSettings.value.vieNeuCachePolicy
+                )
+            }
 
             if (wasPlaying && chapterLoadGenCounter.get() == currentGen) {
                 playCurrentSentence()
@@ -973,15 +1015,30 @@ class BookRepositoryImpl : BookRepository {
             activeVoiceItem.isAiVoice &&
             aiVoiceModelManager?.isModelInstalled(activeVoiceItem.id) == true
 
+        val useVieNeuContinuous = useAiSherpa &&
+            activeVoiceItem?.engineType == AiVoiceEngineType.VIENEU_V3_TURBO
+
         if (useAiSherpa && activeVoiceItem != null) {
             ttsController?.stop()
-            sherpaController?.speakSentence(
-                sentenceIndex = sentenceIdx,
-                rawText = sentence.text,
-                voiceId = activeVoiceItem.id,
-                speed = speed,
-                pitch = pitch
-            )
+            if (useVieNeuContinuous) {
+                sherpaController?.startVieNeuChapterPlayback(
+                    bookId = book.id,
+                    chapterNumber = book.currentChapterNumber,
+                    voiceId = activeVoiceItem.id,
+                    rawSentences = book.sentences.map { it.text },
+                    startSentenceIndex = sentenceIdx,
+                    speed = speed,
+                    pitch = pitch
+                )
+            } else {
+                sherpaController?.speakSentence(
+                    sentenceIndex = sentenceIdx,
+                    rawText = sentence.text,
+                    voiceId = activeVoiceItem.id,
+                    speed = speed,
+                    pitch = pitch
+                )
+            }
         } else {
             sherpaController?.stop()
             sherpaController?.releaseModel()
@@ -1015,19 +1072,21 @@ class BookRepositoryImpl : BookRepository {
         }
 
         // Fallback word tracker in case active engine doesn't emit onRangeStart
-        wordPacingJob = repoScope.launch(Dispatchers.Default) {
-            delay(280)
-            if (hasNativeWordRange) return@launch
-            val words = VietnameseTextSegmenter.getWordSpans(sentence.text)
-            if (words.isEmpty()) return@launch
-            val msPerChar = (45f / speed).toLong().coerceIn(25L, 75L)
-            for (w in words) {
-                if (hasNativeWordRange) break
-                val state = _playbackState.value ?: break
-                if (!state.isPlaying || state.activeSentenceIndex != sentenceIdx) break
-                _playbackState.update { it?.copy(activeWordStart = w.start, activeWordEnd = w.end) }
-                val wordDuration = (w.word.length * msPerChar).coerceIn(120L, 450L)
-                delay(wordDuration)
+        if (!useVieNeuContinuous) {
+            wordPacingJob = repoScope.launch(Dispatchers.Default) {
+                delay(280)
+                if (hasNativeWordRange) return@launch
+                val words = VietnameseTextSegmenter.getWordSpans(sentence.text)
+                if (words.isEmpty()) return@launch
+                val msPerChar = (45f / speed).toLong().coerceIn(25L, 75L)
+                for (w in words) {
+                    if (hasNativeWordRange) break
+                    val state = _playbackState.value ?: break
+                    if (!state.isPlaying || state.activeSentenceIndex != sentenceIdx) break
+                    _playbackState.update { it?.copy(activeWordStart = w.start, activeWordEnd = w.end) }
+                    val wordDuration = (w.word.length * msPerChar).coerceIn(120L, 450L)
+                    delay(wordDuration)
+                }
             }
         }
     }
@@ -1067,29 +1126,35 @@ class BookRepositoryImpl : BookRepository {
         if (nextIndex < book.sentences.size) {
             selectSentenceInternal(nextIndex, shouldTriggerSpeak = true, isAutoAdvance = true)
         } else {
-            // Reached end of current chapter
-            val stopAtEndOfChapter = _appSettings.value.stopAtEndOfChapter
-            if (stopAtEndOfChapter) {
+            handleChapterCompleted()
+        }
+    }
+
+    private fun handleChapterCompleted() {
+        val current = _playbackState.value ?: return
+        if (!current.isPlaying) return
+        val book = _books.value.find { it.id == current.bookId } ?: return
+        val stopAtEndOfChapter = _appSettings.value.stopAtEndOfChapter
+        if (stopAtEndOfChapter) {
+            _playbackState.update { it?.copy(isPlaying = false) }
+            stopPlaybackTicker()
+            ttsController?.stop()
+            sherpaController?.stop()
+            syncBackgroundMusicPlayback()
+            stopReadingTimeTracker()
+        } else {
+            val nextChapterNum = book.currentChapterNumber + 1
+            val nextChapterExists = book.chapters.any { it.number == nextChapterNum }
+            if (nextChapterExists) {
+                selectChapterForPlaybackInternal(book.id, nextChapterNum)
+            } else {
+                // Reached end of the entire book!
                 _playbackState.update { it?.copy(isPlaying = false) }
                 stopPlaybackTicker()
                 ttsController?.stop()
                 sherpaController?.stop()
                 syncBackgroundMusicPlayback()
                 stopReadingTimeTracker()
-            } else {
-                val nextChapterNum = book.currentChapterNumber + 1
-                val nextChapterExists = book.chapters.any { it.number == nextChapterNum }
-                if (nextChapterExists) {
-                    selectChapterForPlaybackInternal(book.id, nextChapterNum)
-                } else {
-                    // Reached end of the entire book!
-                    _playbackState.update { it?.copy(isPlaying = false) }
-                    stopPlaybackTicker()
-                    ttsController?.stop()
-                    sherpaController?.stop()
-                    syncBackgroundMusicPlayback()
-                    stopReadingTimeTracker()
-                }
             }
         }
     }
@@ -1181,6 +1246,96 @@ class BookRepositoryImpl : BookRepository {
         seekToSeconds(current.currentSeconds + deltaSeconds)
     }
 
+    private suspend fun loadChapterRawTextsForPrewarm(
+        bookId: String,
+        nextChapterNumber: Int
+    ): List<String>? = withContext(Dispatchers.IO) {
+        val book = _books.value.find { it.id == bookId } ?: return@withContext null
+        val targetChapter = book.chapters.find { it.number == nextChapterNumber } ?: return@withContext null
+        if (book.epubFilePath.isNullOrBlank() || targetChapter.entryHref.isBlank()) {
+            return@withContext null
+        }
+        val (rawSentences, _) = EpubAndTxtParser.loadEpubChapterSentences(
+            epubFilePath = book.epubFilePath,
+            entryHref = targetChapter.entryHref,
+            chapterTitle = targetChapter.title
+        )
+        if (rawSentences.isEmpty()) return@withContext null
+        val cleanedFirst = VietnameseSentenceTokenizer.cleanLeadingHeadingFromSentence(
+            text = rawSentences[0].text,
+            chapterTitle = targetChapter.title
+        )
+        List(rawSentences.size) { idx ->
+            if (idx == 0) cleanedFirst else rawSentences[idx].text
+        }
+    }
+
+    private fun resolveActiveVieNeuVoiceItem(voiceName: String? = _playbackState.value?.voiceName): VoiceItem? {
+        val candidate = if (!voiceName.isNullOrBlank()) {
+            _voiceItems.value.find { it.name == voiceName }
+        } else {
+            _voiceItems.value.firstOrNull { it.isDefault }
+        } ?: _voiceItems.value.firstOrNull { it.isDefault } ?: return null
+        val isVieNeu = candidate.isAiVoice &&
+            candidate.engineType == AiVoiceEngineType.VIENEU_V3_TURBO &&
+            aiVoiceModelManager?.isModelInstalled(candidate.id) == true
+        return if (isVieNeu) candidate else null
+    }
+
+    private fun refreshVieNeuChapterCacheBanner() {
+        val current = _playbackState.value
+        val bookId = current?.bookId ?: _selectedBookIdForDetail.value
+        val book = _books.value.find { it.id == bookId }
+        val voiceName = current?.voiceName ?: book?.voiceName
+        val vieNeuVoice = resolveActiveVieNeuVoiceItem(voiceName)
+        sherpaController?.refreshVieNeuCacheState(
+            isVieNeuActive = vieNeuVoice != null && book != null,
+            bookId = book?.id.orEmpty(),
+            chapterNumber = book?.currentChapterNumber ?: 1,
+            voiceId = vieNeuVoice?.id.orEmpty(),
+            rawSentences = book?.sentences?.map { it.text }.orEmpty()
+        )
+    }
+
+    override fun startChapterPreRender() {
+        val current = _playbackState.value
+        val bookId = current?.bookId ?: _selectedBookIdForDetail.value
+        val book = _books.value.find { it.id == bookId } ?: return
+        val voiceName = current?.voiceName ?: book.voiceName
+        val vieNeuVoice = resolveActiveVieNeuVoiceItem(voiceName) ?: return
+        if (book.sentences.isEmpty()) return
+        val startIdx = (current?.activeSentenceIndex ?: book.currentSentenceIndex).coerceIn(0, book.sentences.lastIndex)
+        sherpaController?.startVieNeuPreRender(
+            bookId = book.id,
+            chapterNumber = book.currentChapterNumber,
+            voiceId = vieNeuVoice.id,
+            rawSentences = book.sentences.map { it.text },
+            priorityStartIndex = startIdx
+        )
+    }
+
+    override fun startBatchChapterPreRender(chapterCount: Int) {
+        val current = _playbackState.value
+        val bookId = current?.bookId ?: _selectedBookIdForDetail.value
+        val book = _books.value.find { it.id == bookId } ?: return
+        val voiceName = current?.voiceName ?: book.voiceName
+        val vieNeuVoice = resolveActiveVieNeuVoiceItem(voiceName) ?: return
+        if (book.sentences.isEmpty()) return
+        val startIdx = (current?.activeSentenceIndex ?: book.currentSentenceIndex).coerceIn(0, book.sentences.lastIndex)
+        sherpaController?.startVieNeuBatchPreRender(
+            bookId = book.id,
+            startChapterNumber = book.currentChapterNumber,
+            chapterCount = chapterCount,
+            voiceId = vieNeuVoice.id,
+            firstChapterRawSentences = book.sentences.map { it.text },
+            priorityStartIndex = startIdx
+        )
+    }
+
+    override fun cancelChapterPreRender() {
+        sherpaController?.cancelVieNeuPreRender()
+    }
+
     override fun cyclePlaybackSpeed() {
         val nextSpeed = when {
             (_playbackState.value?.playbackSpeed ?: 1.0f) < 1.1f -> 1.2f
@@ -1188,6 +1343,15 @@ class BookRepositoryImpl : BookRepository {
             else -> 1.0f
         }
         val current = _playbackState.value
+        val vieNeuActive = resolveActiveVieNeuVoiceItem(current?.voiceName) != null
+        val pitchMultiplier = 1.0f + (_voiceTuningSettings.value.pitch * 0.05f).coerceIn(-0.4f, 0.4f)
+
+        if (vieNeuActive) {
+            _playbackState.update { cur -> cur?.copy(playbackSpeed = nextSpeed) }
+            sherpaController?.updateVieNeuSpeedAndPitch(nextSpeed, pitchMultiplier)
+            return
+        }
+
         val book = _books.value.find { it.id == current?.bookId }
         val activeSentence = book?.sentences?.getOrNull(current?.activeSentenceIndex ?: 0)
 
@@ -1239,6 +1403,7 @@ class BookRepositoryImpl : BookRepository {
         if (matchedItem == null || !matchedItem.isAiVoice) {
             ttsController?.setVoiceByName(voiceName)
         }
+        refreshVieNeuChapterCacheBanner()
         if (current.isPlaying) {
             playCurrentSentence()
         }
@@ -1269,6 +1434,7 @@ class BookRepositoryImpl : BookRepository {
             if (matchedItem == null || !matchedItem.isAiVoice) {
                 sherpaController?.releaseModel()
             }
+            refreshVieNeuChapterCacheBanner()
             if (_playbackState.value?.isPlaying == true) {
                 if (matchedItem == null || !matchedItem.isAiVoice) {
                     ttsController?.setVoiceByName(voiceName)
@@ -1328,6 +1494,7 @@ class BookRepositoryImpl : BookRepository {
             }
             persistBooksAsync()
         }
+        refreshVieNeuChapterCacheBanner()
         if (_playbackState.value?.isPlaying == true) {
             playCurrentSentence()
         }
@@ -1527,6 +1694,13 @@ class BookRepositoryImpl : BookRepository {
         _voiceTuningSettings.value = settings
         localStorage?.saveVoiceTuningSettings(settings)
         val current = _playbackState.value
+        val pitchMultiplier = 1.0f + (settings.pitch * 0.05f).coerceIn(-0.4f, 0.4f)
+        if (resolveActiveVieNeuVoiceItem(current?.voiceName) != null) {
+            _playbackState.update { cur -> cur?.copy(playbackSpeed = settings.speed) }
+            sherpaController?.updateVieNeuSpeedAndPitch(settings.speed, pitchMultiplier)
+            return
+        }
+
         val book = _books.value.find { it.id == current?.bookId }
         val activeSentence = book?.sentences?.getOrNull(current?.activeSentenceIndex ?: 0)
 
@@ -1548,7 +1722,6 @@ class BookRepositoryImpl : BookRepository {
             }
         }
         ttsController?.setSpeechRate(settings.speed)
-        val pitchMultiplier = 1.0f + (settings.pitch * 0.05f).coerceIn(-0.4f, 0.4f)
         ttsController?.setPitch(pitchMultiplier)
         sherpaController?.clearPrefetchCache()
         if (_playbackState.value?.isPlaying == true) {
@@ -1578,6 +1751,7 @@ class BookRepositoryImpl : BookRepository {
         }
         ttsController?.setPronunciationRules(updatedRules)
         sherpaController?.clearPrefetchCache()
+        refreshVieNeuChapterCacheBanner()
         _appSettings.update { it.copy(dictionaryWordCount = updatedRules.size) }
         repoScope.launch(Dispatchers.IO) {
             localStorage?.savePronunciationRules(updatedRules)
@@ -1591,6 +1765,7 @@ class BookRepositoryImpl : BookRepository {
         }
         ttsController?.setPronunciationRules(updatedRules)
         sherpaController?.clearPrefetchCache()
+        refreshVieNeuChapterCacheBanner()
         _appSettings.update { it.copy(dictionaryWordCount = updatedRules.size) }
         repoScope.launch(Dispatchers.IO) {
             localStorage?.savePronunciationRules(updatedRules)
@@ -1640,6 +1815,84 @@ class BookRepositoryImpl : BookRepository {
                 autoScrollEnabled = autoScrollEnabled,
                 stopAtEndOfChapter = stopAtEndOfChapter
             )
+        }
+    }
+
+    override fun updateVieNeuCachePolicy(policy: VieNeuCacheRetentionPolicy) {
+        updateAndPersistAppSettings { current ->
+            current.copy(vieNeuCachePolicy = policy)
+        }
+        val bookId = _playbackState.value?.bookId ?: _selectedBookIdForDetail.value
+        val book = _books.value.find { it.id == bookId } ?: return
+        val vieNeuVoice = resolveActiveVieNeuVoiceItem(_playbackState.value?.voiceName ?: book.voiceName) ?: return
+        sherpaController?.pruneVieNeuCacheForPolicy(
+            bookId = book.id,
+            currentChapterNumber = book.currentChapterNumber,
+            voiceId = vieNeuVoice.id,
+            policy = policy
+        )
+    }
+
+    override suspend fun getVieNeuAudioCacheSizeBytes(): Long {
+        return sherpaController?.getVieNeuCacheSizeBytes() ?: 0L
+    }
+
+    override suspend fun clearVieNeuAudioCache() {
+        val wasPlayingVieNeu = _playbackState.value?.isPlaying == true && resolveActiveVieNeuVoiceItem() != null
+        if (wasPlayingVieNeu) {
+            pausePlayback()
+        }
+        sherpaController?.clearVieNeuAudioCache()
+        refreshVieNeuChapterCacheBanner()
+    }
+
+    override suspend fun exportCurrentChapterAudioToUri(
+        context: Context,
+        uri: Uri,
+        chapterNumber: Int?
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val current = _playbackState.value
+            val bookId = current?.bookId ?: _selectedBookIdForDetail.value
+            val book = _books.value.find { it.id == bookId }
+                ?: return@withContext Result.failure(IllegalStateException("Chưa chọn sách để xuất âm thanh"))
+            val targetChapNum = chapterNumber ?: book.currentChapterNumber
+            val voiceName = current?.voiceName ?: book.voiceName
+            val vieNeuVoice = resolveActiveVieNeuVoiceItem(voiceName)
+                ?: return@withContext Result.failure(IllegalStateException("Chỉ hỗ trợ xuất âm thanh khi dùng giọng VieNeu"))
+
+            val rawSentences = if (targetChapNum == book.currentChapterNumber && book.sentences.isNotEmpty()) {
+                book.sentences.map { it.text }
+            } else {
+                loadChapterRawTextsForPrewarm(book.id, targetChapNum).orEmpty()
+            }
+            if (rawSentences.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Không thể tải nội dung Chương $targetChapNum"))
+            }
+
+            val sherpa = sherpaController
+                ?: return@withContext Result.failure(IllegalStateException("Bộ tổng hợp VieNeu chưa sẵn sàng"))
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: return@withContext Result.failure(IllegalStateException("Không thể mở tệp đích để ghi"))
+            val exported = out.use { stream ->
+                sherpa.exportVieNeuChapterToWav(
+                    bookId = book.id,
+                    chapterNumber = targetChapNum,
+                    voiceId = vieNeuVoice.id,
+                    rawSentences = rawSentences,
+                    outputStream = stream
+                )
+            }
+            if (exported) {
+                Result.success("Đã xuất âm thanh Chương $targetChapNum (.wav)")
+            } else {
+                Result.failure(IllegalStateException("Chương $targetChapNum chưa có dữ liệu âm thanh VieNeu để xuất"))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed exporting chapter audio", e)
+            Result.failure(IllegalStateException(e.message ?: "Lỗi xuất file âm thanh"))
         }
     }
 
@@ -1846,6 +2099,7 @@ class BookRepositoryImpl : BookRepository {
             stopReadingTimeTracker()
             stopPlaybackTicker()
         }
+        sherpaController?.deleteBookAudioCache(bookId)
 
         // Offload physical file deletions off the caller (Main) thread
         val epubFilePathToDelete = targetBook.epubFilePath
@@ -2070,6 +2324,11 @@ class BookRepositoryImpl : BookRepository {
                 val delayInterval = (1000f / speed).toLong().coerceIn(200L, 2000L)
                 delay(delayInterval)
 
+                val cacheSnap = _chapterAudioCacheState.value
+                if (cacheSnap.isVieNeuActive && cacheSnap.isBuffering) {
+                    continue
+                }
+
                 _playbackState.update { cur ->
                     if (cur == null || !cur.isPlaying) return@update cur
                     val nextSec = (cur.currentSeconds + 1).coerceAtMost(cur.totalSeconds)
@@ -2157,7 +2416,7 @@ class BookRepositoryImpl : BookRepository {
     }
 
     override fun isTtsSpeaking(): Boolean {
-        return ttsController?.isSpeaking?.value == true || sherpaController?.isSpeaking?.value == true
+        return ttsController?.isSpeaking?.value == true || sherpaController?.isAnySpeaking == true
     }
 
     override fun releaseAiVoiceEngine() {

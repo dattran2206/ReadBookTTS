@@ -252,3 +252,30 @@ fun PlaybackState.forMiniPlayer(): PlaybackState = copy(
 
 fun Flow<PlaybackState?>.distinctForMiniPlayer(): Flow<PlaybackState?> =
     map { it?.forMiniPlayer() }.distinctUntilChanged()
+
+@Immutable
+data class ChapterAudioCacheState(
+    val isVieNeuActive: Boolean = false,
+    val bookId: String = "",
+    val chapterNumber: Int = 0,
+    val voiceId: String = "",
+    val cachedSentences: Int = 0,
+    val totalSentences: Int = 0,
+    val isPreRendering: Boolean = false,
+    val isBuffering: Boolean = false,
+    val cachedChapterNumbers: Set<Int> = emptySet(),
+    val batchPreRenderTargetCount: Int = 1,
+    val batchPreRenderCompletedCount: Int = 0
+) {
+    val progressPercent: Int
+        get() = if (totalSentences <= 0) {
+            0
+        } else {
+            ((cachedSentences.toFloat() / totalSentences.toFloat()) * 100f)
+                .toInt()
+                .coerceIn(0, 100)
+        }
+
+    val isFullyCached: Boolean
+        get() = totalSentences > 0 && cachedSentences >= totalSentences
+}

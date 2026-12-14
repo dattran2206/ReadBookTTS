@@ -2,6 +2,7 @@ package com.vietreader.tts.ui.reader
 
 import androidx.compose.runtime.Immutable
 import com.vietreader.tts.domain.model.BookChapter
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.ReaderMode
@@ -34,7 +35,8 @@ data class ReaderUiState(
     val isAppearanceSheetVisible: Boolean = false,
     val isTocSheetVisible: Boolean = false,
     val isSleepTimerSheetVisible: Boolean = false,
-    val isVoiceSheetVisible: Boolean = false
+    val isVoiceSheetVisible: Boolean = false,
+    val chapterAudioCacheState: ChapterAudioCacheState = ChapterAudioCacheState()
 ) {
     val chapterHeaderLabel: String
         get() = playbackState.chapterShortLabel.uppercase()

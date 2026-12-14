@@ -14,12 +14,18 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.vietreader.tts.data.parser.EnglishPhoneticNormalizer
 import com.vietreader.tts.data.parser.EnglishSegmentDetector
+import com.vietreader.tts.data.tts.vieneu.VieNeuAudiobookPlayer
+import com.vietreader.tts.data.tts.vieneu.VieNeuChapterAudioCache
 import com.vietreader.tts.data.tts.vieneu.VieNeuPresetVoiceBank
 import com.vietreader.tts.data.tts.vieneu.VieNeuV3TurboEngine
 import com.vietreader.tts.domain.model.AiVoiceEngineType
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.text.VietnameseTextSegmenter
+import java.io.File
+import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +62,10 @@ import kotlin.math.sqrt
  */
 class SherpaOnnxTtsController(
     private val modelManager: AiVoiceModelManager,
-    private val textSanitizer: (String, Boolean) -> String
+    private val textSanitizer: (String, Boolean) -> String,
+    private val getSentencePauseMs: () -> Long = { 350L },
+    private val shouldPrewarmNextChapter: () -> Boolean = { false },
+    private val loadNextChapterSentences: (suspend (bookId: String, nextChapterNumber: Int) -> List<String>?)? = null
 ) {
 
     companion object {
@@ -203,11 +212,196 @@ class SherpaOnnxTtsController(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
+    val isAnySpeaking: Boolean
+        get() = _isSpeaking.value || vieNeuAudiobookPlayer.isPlayingAudio.value
+
     var onSentenceStart: ((Int) -> Unit)? = null
     var onSentenceDone: ((Int) -> Unit)? = null
     var onError: ((Int, String) -> Unit)? = null
     var onWordRange: ((sentenceIndex: Int, start: Int, end: Int) -> Unit)? = null
     var onReadyForPrefetchNext: ((currentSentenceIndex: Int, voiceId: String, speed: Float) -> Unit)? = null
+    var onVieNeuSentenceActive: ((Int) -> Unit)? = null
+    var onVieNeuChapterCompleted: (() -> Unit)? = null
+
+    private val vieNeuChapterCache: VieNeuChapterAudioCache by lazy {
+        VieNeuChapterAudioCache(File(modelManager.appContext.cacheDir, "vieneu_chapter_audio"))
+    }
+
+    private val vieNeuAudiobookPlayer: VieNeuAudiobookPlayer by lazy {
+        VieNeuAudiobookPlayer(
+            cache = vieNeuChapterCache,
+            controllerScope = controllerScope,
+            synthesize48k = { voiceId, sanitizedText, isCancelled ->
+                val item = VoiceCatalog.defaultAiVoiceItems.find { it.id == voiceId }
+                val presetKey = item?.presetVoiceKey ?: "Hải Đăng"
+                withContext(synthDispatcher) {
+                    synthMutex.withLock {
+                        if (isCancelled()) return@withLock null
+                        ensureVieNeuLoadedLocked(voiceId)
+                            ?.synthesize(sanitizedText, presetKey, isCancelled)
+                    }
+                }
+            },
+            textSanitizer = { raw -> textSanitizer(raw, false) },
+            getSentencePauseMs = getSentencePauseMs,
+            shouldPrewarmNextChapter = shouldPrewarmNextChapter,
+            loadNextChapterSentences = loadNextChapterSentences
+        ).apply {
+            onSentenceActive = { idx -> onVieNeuSentenceActive?.invoke(idx) }
+            onWordRange = { idx, start, end -> this@SherpaOnnxTtsController.onWordRange?.invoke(idx, start, end) }
+            onChapterCompleted = { onVieNeuChapterCompleted?.invoke() }
+            onError = { idx, msg -> this@SherpaOnnxTtsController.onError?.invoke(idx, msg) }
+        }
+    }
+
+    val vieNeuCacheState: StateFlow<ChapterAudioCacheState>
+        get() = vieNeuAudiobookPlayer.cacheState
+
+    fun startVieNeuChapterPlayback(
+        bookId: String,
+        chapterNumber: Int,
+        voiceId: String,
+        rawSentences: List<String>,
+        startSentenceIndex: Int,
+        speed: Float,
+        pitch: Float
+    ) {
+        activeUtteranceGen = utteranceGenCounter.incrementAndGet()
+        activePrefetchGen = prefetchGenCounter.incrementAndGet()
+        activePlayingVieNeuKey = null
+        activeSpeakJob?.cancel()
+        activeSpeakJob = null
+        activePrefetchJob?.cancel()
+        activePrefetchJob = null
+        stopActiveAudioOnly()
+        releaseReusableTrack()
+
+        vieNeuAudiobookPlayer.startPlayback(
+            bookId = bookId,
+            chapterNumber = chapterNumber,
+            voiceId = voiceId,
+            rawSentences = rawSentences,
+            startSentenceIndex = startSentenceIndex,
+            speed = speed,
+            pitch = pitch
+        )
+    }
+
+    fun updateVieNeuSpeedAndPitch(speed: Float, pitch: Float) {
+        vieNeuAudiobookPlayer.updateSpeedAndPitch(speed, pitch)
+    }
+
+    fun startVieNeuPreRender(
+        bookId: String,
+        chapterNumber: Int,
+        voiceId: String,
+        rawSentences: List<String>,
+        priorityStartIndex: Int
+    ) {
+        vieNeuAudiobookPlayer.startChapterPreRender(
+            bookId = bookId,
+            chapterNumber = chapterNumber,
+            voiceId = voiceId,
+            rawSentences = rawSentences,
+            priorityStartIndex = priorityStartIndex
+        )
+    }
+
+    fun startVieNeuBatchPreRender(
+        bookId: String,
+        startChapterNumber: Int,
+        chapterCount: Int,
+        voiceId: String,
+        firstChapterRawSentences: List<String>,
+        priorityStartIndex: Int
+    ) {
+        vieNeuAudiobookPlayer.startBatchPreRender(
+            bookId = bookId,
+            startChapterNumber = startChapterNumber,
+            chapterCount = chapterCount,
+            voiceId = voiceId,
+            firstChapterRawSentences = firstChapterRawSentences,
+            priorityStartIndex = priorityStartIndex
+        )
+    }
+
+    fun cancelVieNeuPreRender() {
+        vieNeuAudiobookPlayer.cancelChapterPreRender()
+    }
+
+    fun refreshVieNeuCacheState(
+        isVieNeuActive: Boolean,
+        bookId: String,
+        chapterNumber: Int,
+        voiceId: String,
+        rawSentences: List<String>
+    ) {
+        vieNeuAudiobookPlayer.refreshChapterCacheState(
+            isVieNeuActive = isVieNeuActive,
+            bookId = bookId,
+            chapterNumber = chapterNumber,
+            voiceId = voiceId,
+            rawSentences = rawSentences
+        )
+    }
+
+    fun deleteBookAudioCache(bookId: String) {
+        controllerScope.launch(Dispatchers.IO) {
+            vieNeuChapterCache.deleteBookCache(bookId)
+        }
+    }
+
+    fun pruneVieNeuCacheForPolicy(
+        bookId: String,
+        currentChapterNumber: Int,
+        voiceId: String,
+        policy: VieNeuCacheRetentionPolicy
+    ) {
+        controllerScope.launch(Dispatchers.IO) {
+            vieNeuChapterCache.pruneChaptersForPolicy(
+                bookId = bookId,
+                currentChapterNumber = currentChapterNumber,
+                voiceId = voiceId,
+                policy = policy
+            )
+        }
+    }
+
+    suspend fun getVieNeuCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
+        vieNeuChapterCache.getTotalCacheSizeBytes()
+    }
+
+    suspend fun clearVieNeuAudioCache() {
+        vieNeuAudiobookPlayer.stopPlayback(keepExplicitPreRender = false)
+        withContext(Dispatchers.IO) {
+            vieNeuChapterCache.clearAll()
+        }
+        clearStreamCache()
+    }
+
+    suspend fun exportVieNeuChapterToWav(
+        bookId: String,
+        chapterNumber: Int,
+        voiceId: String,
+        rawSentences: List<String>,
+        outputStream: OutputStream
+    ): Boolean = withContext(Dispatchers.IO) {
+        val entries = ArrayList<Pair<Int, String>>(rawSentences.size)
+        for (i in rawSentences.indices) {
+            val sanitized = textSanitizer(rawSentences[i], false).trim()
+            if (sanitized.isNotBlank() && sanitized.any { it.isLetterOrDigit() }) {
+                entries.add(i to sanitized)
+            }
+        }
+        vieNeuChapterCache.exportChapterToWavStream(
+            bookId = bookId,
+            chapterNumber = chapterNumber,
+            voiceId = voiceId,
+            speakableEntries = entries,
+            sentencePauseMs = getSentencePauseMs(),
+            outputStream = outputStream
+        )
+    }
 
     /**
      * Speaks [rawText] using the downloaded AI model [voiceId].
@@ -220,6 +414,7 @@ class SherpaOnnxTtsController(
         speed: Float = 1.0f,
         pitch: Float = 1.0f
     ) {
+        vieNeuAudiobookPlayer.stopPlayback(keepExplicitPreRender = false)
         val gen = utteranceGenCounter.incrementAndGet()
         activeUtteranceGen = gen
         activeSpeakJob?.cancel()
@@ -1676,6 +1871,7 @@ class SherpaOnnxTtsController(
         activeSpeakJob = null
         activePrefetchJob?.cancel()
         activePrefetchJob = null
+        vieNeuAudiobookPlayer.stopPlayback(keepExplicitPreRender = true)
         stopActiveAudioOnly()
         releaseReusableTrack()
     }
@@ -1711,6 +1907,7 @@ class SherpaOnnxTtsController(
      * Call this when switching to a System TTS voice or deleting an AI voice model.
      */
     fun releaseModel() {
+        vieNeuAudiobookPlayer.stopPlayback(keepExplicitPreRender = false)
         stop()
         clearStreamCache()
         controllerScope.launch(synthDispatcher) {
@@ -1786,6 +1983,7 @@ class SherpaOnnxTtsController(
     }
 
     fun shutdown() {
+        vieNeuAudiobookPlayer.stopPlayback(keepExplicitPreRender = false)
         stop()
         clearStreamCache()
         controllerScope.cancel()

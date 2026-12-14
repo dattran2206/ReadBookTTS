@@ -14,6 +14,7 @@ import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.SettingsSheetType
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceInstallStatus
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.distinctForMiniPlayer
@@ -36,6 +37,12 @@ class SettingsViewModel(
     private enum class PendingDriveAction { BACKUP, RESTORE }
 
     private val activeSheetFlow = MutableStateFlow(SettingsSheetType.NONE)
+    private val vieNeuCacheSizeLabelFlow = MutableStateFlow("0 MB")
+    private val isClearingVieNeuCacheFlow = MutableStateFlow(false)
+
+    init {
+        refreshVieNeuCacheSize()
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.appSettings,
@@ -43,7 +50,9 @@ class SettingsViewModel(
         repository.pronunciationRules,
         repository.playbackState.distinctForMiniPlayer(),
         repository.books,
-        activeSheetFlow
+        activeSheetFlow,
+        vieNeuCacheSizeLabelFlow,
+        isClearingVieNeuCacheFlow
     ) { flows ->
         val settings = flows[0] as AppSettings
         @Suppress("UNCHECKED_CAST")
@@ -54,6 +63,8 @@ class SettingsViewModel(
         @Suppress("UNCHECKED_CAST")
         val books = flows[4] as List<Book>
         val sheet = flows[5] as SettingsSheetType
+        val cacheSizeLabel = flows[6] as String
+        val isClearingCache = flows[7] as Boolean
 
         val installedCount = voices.count {
             it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
@@ -70,7 +81,9 @@ class SettingsViewModel(
             playbackState = playbackState,
             booksCount = books.size,
             bookmarksCount = bookmarksCount,
-            rulesCount = rules.size
+            rulesCount = rules.size,
+            vieNeuCacheSizeLabel = cacheSizeLabel,
+            isClearingVieNeuCache = isClearingCache
         )
     }.stateIn(
         scope = viewModelScope,
@@ -80,6 +93,9 @@ class SettingsViewModel(
 
     fun onOpenSheet(sheet: SettingsSheetType) {
         activeSheetFlow.value = sheet
+        if (sheet == SettingsSheetType.AUDIO_PLAYBACK) {
+            refreshVieNeuCacheSize()
+        }
     }
 
     fun onDismissSheet() {
@@ -92,9 +108,40 @@ class SettingsViewModel(
         activeSheetFlow.value = SettingsSheetType.NONE
     }
 
-    fun onUpdateAudioPlayback(autoScrollEnabled: Boolean, stopAtEndOfChapter: Boolean) {
+    fun onUpdateAudioPlayback(
+        autoScrollEnabled: Boolean,
+        stopAtEndOfChapter: Boolean,
+        vieNeuCachePolicy: VieNeuCacheRetentionPolicy
+    ) {
         repository.updateAudioPlaybackSettings(autoScrollEnabled, stopAtEndOfChapter)
+        repository.updateVieNeuCachePolicy(vieNeuCachePolicy)
         activeSheetFlow.value = SettingsSheetType.NONE
+        refreshVieNeuCacheSize()
+    }
+
+    fun onClearVieNeuCache() {
+        if (isClearingVieNeuCacheFlow.value) return
+        viewModelScope.launch {
+            isClearingVieNeuCacheFlow.value = true
+            try {
+                repository.clearVieNeuAudioCache()
+            } finally {
+                isClearingVieNeuCacheFlow.value = false
+                refreshVieNeuCacheSize()
+            }
+        }
+    }
+
+    private fun refreshVieNeuCacheSize() {
+        viewModelScope.launch {
+            val bytes = repository.getVieNeuAudioCacheSizeBytes()
+            vieNeuCacheSizeLabelFlow.value = if (bytes <= 0L) {
+                "0 MB"
+            } else {
+                val mb = bytes / (1024.0 * 1024.0)
+                if (mb < 0.1) "< 0.1 MB" else "%.1f MB".format(mb)
+            }
+        }
     }
 
     fun onUpdateReadingSpeed(speed: Float) {

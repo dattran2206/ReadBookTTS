@@ -16,6 +16,7 @@ import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.TranscriptSentence
+import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceGroup
 import com.vietreader.tts.domain.model.VoiceInstallStatus
@@ -380,6 +381,9 @@ class WordwaveLocalStorage(private val context: Context) {
         val userRoleBadge = prefs.getString("userRoleBadge", "Độc giả") ?: "Độc giả"
         val backupAccountEmail = prefs.getString("backupAccountEmail", "") ?: ""
         val lastBackupTimestamp = prefs.getLong("lastBackupTimestamp", 0L)
+        val vieNeuCachePolicy = VieNeuCacheRetentionPolicy.fromId(
+            prefs.getString("vieNeuCachePolicy", null)
+        )
         val sleepTimerExplicit = prefs.getBoolean("sleepTimerDefaultExplicitlySet", false)
         val defaultSleepTimerMinutes = if (sleepTimerExplicit) {
             prefs.getInt("defaultSleepTimerMinutes", 0).coerceIn(0, 480)
@@ -410,7 +414,8 @@ class WordwaveLocalStorage(private val context: Context) {
             defaultSleepTimerMinutes = defaultSleepTimerMinutes,
             highlightLevel = highlightLevel,
             backupAccountEmail = backupAccountEmail,
-            lastBackupTimestamp = lastBackupTimestamp
+            lastBackupTimestamp = lastBackupTimestamp,
+            vieNeuCachePolicy = vieNeuCachePolicy
         )
     }
 
@@ -439,6 +444,7 @@ class WordwaveLocalStorage(private val context: Context) {
             .putString("highlightLevel", settings.highlightLevel.name)
             .putString("backupAccountEmail", settings.backupAccountEmail)
             .putLong("lastBackupTimestamp", settings.lastBackupTimestamp)
+            .putString("vieNeuCachePolicy", settings.vieNeuCachePolicy.id)
             .apply()
     }
 

@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,8 +52,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
@@ -59,7 +66,9 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -109,6 +118,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.ReaderMode
@@ -158,6 +168,23 @@ fun ReaderRoute(
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var pendingExportChapter by remember { mutableStateOf<Int?>(null) }
+    val exportWavLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/wav")
+    ) { uri ->
+        val targetChap = pendingExportChapter
+        pendingExportChapter = null
+        if (uri != null) {
+            viewModel.exportChapterAudioToUri(context, uri, targetChap) { result ->
+                result.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Lỗi xuất file âm thanh", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     ReaderScreen(
         uiState = uiState,
@@ -198,7 +225,14 @@ fun ReaderRoute(
         onOpenVoiceSheet = viewModel::onOpenVoiceSheet,
         onDismissVoiceSheet = viewModel::onDismissVoiceSheet,
         onDecreaseDrivingFontSize = viewModel::onDecreaseDrivingFontSize,
-        onIncreaseDrivingFontSize = viewModel::onIncreaseDrivingFontSize
+        onIncreaseDrivingFontSize = viewModel::onIncreaseDrivingFontSize,
+        onStartChapterPreRender = viewModel::onStartChapterPreRender,
+        onStartBatchChapterPreRender = { viewModel.onStartBatchChapterPreRender(3) },
+        onCancelChapterPreRender = viewModel::onCancelChapterPreRender,
+        onExportChapterAudio = { chapterNumber ->
+            pendingExportChapter = chapterNumber
+            exportWavLauncher.launch(viewModel.buildExportAudioFileName(chapterNumber))
+        }
     )
 }
 
@@ -250,7 +284,11 @@ fun ReaderScreen(
     onOpenVoiceSheet: () -> Unit = {},
     onDismissVoiceSheet: () -> Unit = {},
     onDecreaseDrivingFontSize: () -> Unit = {},
-    onIncreaseDrivingFontSize: () -> Unit = {}
+    onIncreaseDrivingFontSize: () -> Unit = {},
+    onStartChapterPreRender: () -> Unit = {},
+    onStartBatchChapterPreRender: () -> Unit = {},
+    onCancelChapterPreRender: () -> Unit = {},
+    onExportChapterAudio: (Int) -> Unit = {}
 ) {
     // Khởi tạo ngay vị trí câu đang đọc từ frame đầu tiên để không bị hiện đầu chương rồi mới giật nảy xuống câu
     val initialSentenceItemIndex = remember(uiState.playbackState.bookId, uiState.currentChapterNumber) {
@@ -397,27 +435,44 @@ fun ReaderScreen(
                         isLandscape = isLandscape
                     )
 
-                    // Bottom Audio Dock: slides down only the lower controls so Timeline remains visible when collapsed
-                    ExpandedAudioControllerBar(
-                        playbackState = uiState.playbackState,
-                        availableVoices = uiState.availableVoices,
-                        collapseProgress = collapseProgress,
-                        isCollapsed = uiState.isControlsCollapsed,
-                        onToggleCollapseControls = onToggleControlsCollapsed,
-                        onSeekToSeconds = onSeekToSeconds,
-                        onPrevSentenceClick = onPrevChapterClick,
-                        onRewind15Click = onRewind15Click,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onForward15Click = onForward15Click,
-                        onNextSentenceClick = onNextChapterClick,
-                        onCycleSpeedClick = onCycleSpeedClick,
-                        onSelectVoice = onSelectVoice,
-                        onTocClick = onTocClick,
-                        onBookmarkClick = onBookmarkClick,
-                        isLandscape = isLandscape,
-                        onOpenVoicePicker = onOpenVoiceSheet,
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    )
+                    // Bottom Audio Dock: VieNeu Audiobook cache status pill + Audio Dock
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AnimatedVisibility(
+                            visible = !uiState.isControlsCollapsed &&
+                                uiState.chapterAudioCacheState.isVieNeuActive &&
+                                uiState.sentences.isNotEmpty()
+                        ) {
+                            VieNeuChapterCacheBanner(
+                                cacheState = uiState.chapterAudioCacheState,
+                                onStartPreRender = onStartChapterPreRender,
+                                onCancelPreRender = onCancelChapterPreRender,
+                                onExportCurrentChapter = { onExportChapterAudio(uiState.currentChapterNumber) },
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                        ExpandedAudioControllerBar(
+                            playbackState = uiState.playbackState,
+                            availableVoices = uiState.availableVoices,
+                            collapseProgress = collapseProgress,
+                            isCollapsed = uiState.isControlsCollapsed,
+                            onToggleCollapseControls = onToggleControlsCollapsed,
+                            onSeekToSeconds = onSeekToSeconds,
+                            onPrevSentenceClick = onPrevChapterClick,
+                            onRewind15Click = onRewind15Click,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onForward15Click = onForward15Click,
+                            onNextSentenceClick = onNextChapterClick,
+                            onCycleSpeedClick = onCycleSpeedClick,
+                            onSelectVoice = onSelectVoice,
+                            onTocClick = onTocClick,
+                            onBookmarkClick = onBookmarkClick,
+                            isLandscape = isLandscape,
+                            onOpenVoicePicker = onOpenVoiceSheet
+                        )
+                    }
 
                     // Floating Pure Reading Mode Un-hide Button (#btn-show-controls)
                     val fabProgress = ((collapseProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
@@ -457,6 +512,7 @@ fun ReaderScreen(
                         sentences = uiState.sentences,
                         sleepTimerMinutes = uiState.sleepTimerMinutes,
                         drivingFontSizeSp = uiState.drivingFontSizeSp,
+                        chapterCacheState = uiState.chapterAudioCacheState,
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevSentenceClick = onPrevSentenceClick,
                         onNextSentenceClick = onNextSentenceClick,
@@ -505,7 +561,11 @@ fun ReaderScreen(
                 ReaderTocSheetContent(
                     chapters = uiState.chapters,
                     currentChapterNumber = uiState.currentChapterNumber,
+                    cacheState = uiState.chapterAudioCacheState,
                     onSelectChapter = onSelectChapter,
+                    onStartBatchPreRender = onStartBatchChapterPreRender,
+                    onCancelPreRender = onCancelChapterPreRender,
+                    onExportChapterAudio = onExportChapterAudio,
                     onClose = onDismissTocSheet
                 )
             }
@@ -843,6 +903,7 @@ private fun DrivingModeCanvas(
     sentences: List<TranscriptSentence>,
     sleepTimerMinutes: Int,
     drivingFontSizeSp: Int,
+    chapterCacheState: ChapterAudioCacheState,
     onTogglePlayPause: () -> Unit,
     onPrevSentenceClick: () -> Unit,
     onNextSentenceClick: () -> Unit,
@@ -972,6 +1033,13 @@ private fun DrivingModeCanvas(
                             if (sentenceBadgeText != null) {
                                 SentenceCounterBadge(badgeText = sentenceBadgeText)
                             }
+                            if (chapterCacheState.isVieNeuActive && chapterCacheState.isBuffering) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Primary
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1037,6 +1105,31 @@ private fun DrivingModeCanvas(
             ) {
                 DrivingSafetyBadge(compact = false)
                 DrivingExitChip(onClick = onExitDrivingMode)
+            }
+
+            if (chapterCacheState.isVieNeuActive && chapterCacheState.isBuffering) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = SurfaceContainerLow,
+                    border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Primary
+                        )
+                        Text(
+                            text = "Đang đệm giọng VieNeu (${chapterCacheState.cachedSentences}/${chapterCacheState.totalSentences})...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OnSurface
+                        )
+                    }
+                }
             }
 
             // 2. Center Focus Card: Large Active Phrase Display
@@ -2106,7 +2199,11 @@ private fun ReaderAppearanceSheetContent(
 private fun ReaderTocSheetContent(
     chapters: List<com.vietreader.tts.domain.model.BookChapter>,
     currentChapterNumber: Int,
+    cacheState: ChapterAudioCacheState,
     onSelectChapter: (Int) -> Unit,
+    onStartBatchPreRender: () -> Unit,
+    onCancelPreRender: () -> Unit,
+    onExportChapterAudio: (Int) -> Unit,
     onClose: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -2217,6 +2314,104 @@ private fun ReaderTocSheetContent(
             }
         }
 
+        if (cacheState.isVieNeuActive && chapters.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (!cacheState.isPreRendering) {
+                            Modifier.clickable(onClick = onStartBatchPreRender)
+                        } else {
+                            Modifier
+                        }
+                    ),
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceContainerHigh,
+                border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (cacheState.isPreRendering) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = Primary
+                            )
+                            val label = if (cacheState.batchPreRenderTargetCount > 1) {
+                                "Đang chuẩn bị (${cacheState.batchPreRenderCompletedCount + 1}/${cacheState.batchPreRenderTargetCount}): ${cacheState.cachedSentences}/${cacheState.totalSentences}"
+                            } else {
+                                "Đang chuẩn bị chương: ${cacheState.cachedSentences}/${cacheState.totalSentences}"
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = OnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Dừng",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onCancelPreRender)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = null,
+                                tint = OnSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Chuẩn bị 3 chương tiếp theo (VieNeu)",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = OnSurface
+                            )
+                        }
+                        Text(
+                            text = "${cacheState.cachedChapterNumbers.size} đã đệm",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = OnSurfaceVariant
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = OutlineVariant.copy(alpha = 0.35f),
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+        }
+
         LazyColumn(
             state = tocListState,
             modifier = Modifier.fillMaxSize(),
@@ -2262,6 +2457,28 @@ private fun ReaderTocSheetContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (cacheState.isVieNeuActive && chapter.number in cacheState.cachedChapterNumbers) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = "Đã chuẩn bị sẵn",
+                                tint = Primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onExportChapterAudio(chapter.number) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = "Xuất âm thanh chương (.wav)",
+                                    tint = Primary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
                         if (isCurrent) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
@@ -2271,6 +2488,153 @@ private fun ReaderTocSheetContent(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VieNeuChapterCacheBanner(
+    cacheState: ChapterAudioCacheState,
+    onStartPreRender: () -> Unit,
+    onCancelPreRender: () -> Unit,
+    onExportCurrentChapter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isActionable = !cacheState.isBuffering && !cacheState.isPreRendering && !cacheState.isFullyCached
+    val containerColor = when {
+        cacheState.isFullyCached -> SurfaceContainerLowest.copy(alpha = 0.96f)
+        cacheState.isBuffering || cacheState.isPreRendering -> SurfaceContainerLow.copy(alpha = 0.96f)
+        else -> SurfaceContainerLowest.copy(alpha = 0.96f)
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .then(
+                if (isActionable) {
+                    Modifier.clickable(onClick = onStartPreRender)
+                } else {
+                    Modifier
+                }
+            ),
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when {
+                cacheState.isBuffering -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = Primary
+                    )
+                    Text(
+                        text = "Đang đệm giọng VieNeu (${cacheState.cachedSentences}/${cacheState.totalSentences})...",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                cacheState.isPreRendering -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = Primary
+                    )
+                    val preRenderLabel = if (cacheState.batchPreRenderTargetCount > 1) {
+                        "Đang chuẩn bị (${cacheState.batchPreRenderCompletedCount + 1}/${cacheState.batchPreRenderTargetCount}): ${cacheState.cachedSentences}/${cacheState.totalSentences}"
+                    } else {
+                        "Đang chuẩn bị chương: ${cacheState.cachedSentences}/${cacheState.totalSentences} (${cacheState.progressPercent}%)"
+                    }
+                    Text(
+                        text = preRenderLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Dừng",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCancelPreRender)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                cacheState.isFullyCached -> {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Chương đã sẵn sàng • 100%",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = OnSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Xuất .wav",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onExportCurrentChapter)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                else -> {
+                    Icon(
+                        imageVector = Icons.Outlined.GraphicEq,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    val label = if (cacheState.cachedSentences > 0) {
+                        "Đã đệm ${cacheState.cachedSentences}/${cacheState.totalSentences} câu • Tạo tiếp"
+                    } else {
+                        "Chuẩn bị trước chương này"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

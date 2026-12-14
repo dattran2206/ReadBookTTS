@@ -1,10 +1,14 @@
 package com.vietreader.tts.ui.reader
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import com.vietreader.tts.data.repository.BookRepositoryImpl
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
+import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.ReaderMode
@@ -43,7 +47,8 @@ class ReaderViewModel(
         repository.sleepTimerRemainingSeconds,
         repository.readerMode,
         repository.voiceItems,
-        viewControls
+        viewControls,
+        repository.chapterAudioCacheState
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val books = flows[0] as List<Book>
@@ -55,6 +60,7 @@ class ReaderViewModel(
         @Suppress("UNCHECKED_CAST")
         val voiceItems = flows[6] as List<VoiceItem>
         val controls = flows[7] as ReaderViewControls
+        val chapterAudioCacheState = flows[8] as ChapterAudioCacheState
 
         val activePlayback = playbackState ?: PlaybackState.EMPTY
         val currentBook = books.find { it.id == activePlayback.bookId }
@@ -94,7 +100,8 @@ class ReaderViewModel(
             isAppearanceSheetVisible = controls.isAppearanceSheetVisible,
             isTocSheetVisible = controls.isTocSheetVisible,
             isSleepTimerSheetVisible = controls.isSleepTimerSheetVisible,
-            isVoiceSheetVisible = controls.isVoiceSheetVisible
+            isVoiceSheetVisible = controls.isVoiceSheetVisible,
+            chapterAudioCacheState = chapterAudioCacheState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -290,5 +297,45 @@ class ReaderViewModel(
     fun onIncreaseDrivingFontSize() {
         val current = repository.appSettings.value.drivingFontSizeSp
         repository.updateDrivingFontSize((current + 4).coerceAtMost(52))
+    }
+
+    fun onStartChapterPreRender() {
+        repository.startChapterPreRender()
+    }
+
+    fun onStartBatchChapterPreRender(chapterCount: Int = 3) {
+        repository.startBatchChapterPreRender(chapterCount)
+    }
+
+    fun onCancelChapterPreRender() {
+        repository.cancelChapterPreRender()
+    }
+
+    fun buildExportAudioFileName(chapterNumber: Int? = null): String {
+        val state = uiState.value
+        val chapNum = chapterNumber ?: state.currentChapterNumber
+        val rawTitle = state.playbackState.title.ifBlank { "Wordwave" }
+        val safeTitle = rawTitle
+            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            .trim('_')
+            .take(40)
+            .ifBlank { "Wordwave" }
+        return "${safeTitle}_Chuong_${chapNum}.wav"
+    }
+
+    fun exportChapterAudioToUri(
+        context: Context,
+        uri: Uri,
+        chapterNumber: Int? = null,
+        onResult: (Result<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repository.exportCurrentChapterAudioToUri(
+                context = context.applicationContext,
+                uri = uri,
+                chapterNumber = chapterNumber
+            )
+            onResult(result)
+        }
     }
 }

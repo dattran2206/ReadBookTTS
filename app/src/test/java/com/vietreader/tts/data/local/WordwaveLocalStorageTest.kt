@@ -89,4 +89,17 @@ class WordwaveLocalStorageTest {
         assertEquals(480, restored.defaultSleepTimerMinutes)
         assertEquals("user@example.com", restored.backupAccountEmail)
     }
+
+    @Test
+    fun `resolveStoredVoiceMetadata preserves VieNeu voices without matching system vie substring`() {
+        val (myDuyenName, myDuyenRegion) = WordwaveLocalStorage.resolveStoredVoiceMetadata("Mỹ Duyên (VieNeu)")
+        assertEquals("Mỹ Duyên (VieNeu)", myDuyenName)
+        assertTrue(myDuyenRegion.startsWith("AI"))
+
+        val (haiDangName, _) = WordwaveLocalStorage.resolveStoredVoiceMetadata("Hải Đăng (VieNeu)")
+        assertEquals("Hải Đăng (VieNeu)", haiDangName)
+
+        val (sys2Name, _) = WordwaveLocalStorage.resolveStoredVoiceMetadata("vi-vn-x-vie-local")
+        assertEquals("Giọng hệ thống 2", sys2Name)
+    }
 }

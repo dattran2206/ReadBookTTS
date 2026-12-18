@@ -42,6 +42,36 @@ class WordwaveLocalStorage(private val context: Context) {
         private const val TAG = "WordwaveLocalStorage"
         private val REMOVED_SAMPLE_IDS = setOf("demen", "sodo", "kieu", "tatden", "vangbong")
 
+        internal fun resolveStoredVoiceMetadata(
+            rawVoiceName: String,
+            fallbackRegion: String = "Miền Bắc"
+        ): Pair<String, String> {
+            val trimmed = rawVoiceName.trim()
+            val exactMatch = VoiceCatalog.defaultVoiceItems.find {
+                it.name.equals(trimmed, ignoreCase = true)
+            }
+            val systemMatch = if (exactMatch == null && trimmed.isNotBlank()) {
+                VoiceCatalog.defaultVoiceItems.find { item ->
+                    val sysName = item.systemVoiceName ?: return@find false
+                    trimmed.equals(sysName, ignoreCase = true) ||
+                        (trimmed.startsWith("vi-vn-", ignoreCase = true) &&
+                            trimmed.contains(VoiceCatalog.extractVariantKey(sysName), ignoreCase = true))
+                }
+            } else {
+                null
+            }
+            val matchedVoice = exactMatch ?: systemMatch
+            val resolvedName = matchedVoice?.name
+                ?: trimmed.takeIf { it.isNotBlank() }
+                ?: VoiceCatalog.defaultSystemVoiceItems.first().name
+            val resolvedRegion = if (matchedVoice != null) {
+                if (matchedVoice.isAiVoice) "AI • ${matchedVoice.gender}" else matchedVoice.gender
+            } else {
+                fallbackRegion
+            }
+            return resolvedName to resolvedRegion
+        }
+
         internal fun writeTextAtomically(dir: File, targetFile: File, content: String) {
             if (!dir.exists()) {
                 dir.mkdirs()
@@ -152,13 +182,10 @@ class WordwaveLocalStorage(private val context: Context) {
                 val currentChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
                 val remainingLabel = obj.optString("remainingTimeLabel", "00:00")
                 val rawVoiceName = obj.optString("voiceName", "Giọng hệ thống 1")
-                val matchedVoice = VoiceCatalog.defaultVoiceItems.find {
-                    it.name.equals(rawVoiceName, ignoreCase = true) ||
-                        (!it.systemVoiceName.isNullOrBlank() &&
-                            rawVoiceName.contains(VoiceCatalog.extractVariantKey(it.systemVoiceName), ignoreCase = true))
-                } ?: VoiceCatalog.defaultSystemVoiceItems.first()
-                val voiceName = matchedVoice.name
-                val voiceRegion = if (matchedVoice.isAiVoice) "AI • ${matchedVoice.gender}" else matchedVoice.gender
+                val (voiceName, voiceRegion) = resolveStoredVoiceMetadata(
+                    rawVoiceName = rawVoiceName,
+                    fallbackRegion = obj.optString("voiceRegion", "Miền Bắc")
+                )
                 val isCompleted = obj.optBoolean("isCompleted", false)
                 val isNew = obj.optBoolean("isNew", false)
                 val lastReadEpoch = obj.optLong("lastReadEpochMillis", 0L)

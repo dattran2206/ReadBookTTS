@@ -1403,11 +1403,14 @@ class BookRepositoryImpl : BookRepository {
         if (matchedItem == null || !matchedItem.isAiVoice) {
             ttsController?.setVoiceByName(voiceName)
         }
+        if (matchedItem != null) {
+            syncDefaultVoiceSelection(matchedItem.id)
+        }
         refreshVieNeuChapterCacheBanner()
         if (current.isPlaying) {
             playCurrentSentence()
         }
-        persistBooksAsync()
+        persistBooksImmediate()
     }
 
     override fun selectVoiceForBook(bookId: String, voiceName: String, voiceRegion: String) {
@@ -1429,6 +1432,9 @@ class BookRepositoryImpl : BookRepository {
                 current
             }
         }
+        if (matchedItem != null) {
+            syncDefaultVoiceSelection(matchedItem.id)
+        }
         if (_playbackState.value?.bookId == bookId) {
             sherpaController?.clearPrefetchCache()
             if (matchedItem == null || !matchedItem.isAiVoice) {
@@ -1442,16 +1448,10 @@ class BookRepositoryImpl : BookRepository {
                 playCurrentSentence()
             }
         }
-        persistBooksAsync()
+        persistBooksImmediate()
     }
 
-    override fun setDefaultVoice(voiceId: String) {
-        val selectedVoice = _voiceItems.value.find { it.id == voiceId } ?: return
-        if (!selectedVoice.isSelectablePrimaryVoice) return
-        if (selectedVoice.isDefault && selectedVoice.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT) {
-            // Already active default, prevent redundant re-triggers
-            return
-        }
+    private fun syncDefaultVoiceSelection(voiceId: String) {
         var savedVoiceItems: List<VoiceItem>? = null
         _voiceItems.update { list ->
             val updated = list.map { item ->
@@ -1472,6 +1472,18 @@ class BookRepositoryImpl : BookRepository {
             updated
         }
         savedVoiceItems?.let { localStorage?.saveVoiceItems(it) }
+        localStorage?.saveDefaultVoiceId(voiceId)
+    }
+
+    override fun setDefaultVoice(voiceId: String) {
+        val selectedVoice = _voiceItems.value.find { it.id == voiceId } ?: return
+        if (!selectedVoice.isSelectablePrimaryVoice) return
+        val wasAlreadyDefault = selectedVoice.isDefault && selectedVoice.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT
+        if (!wasAlreadyDefault) {
+            syncDefaultVoiceSelection(selectedVoice.id)
+        } else {
+            localStorage?.saveDefaultVoiceId(selectedVoice.id)
+        }
 
         _playbackState.update { current ->
             current?.copy(voiceName = selectedVoice.name)
@@ -1481,19 +1493,15 @@ class BookRepositoryImpl : BookRepository {
             sherpaController?.releaseModel()
             ttsController?.setVoiceByName(selectedVoice.name)
         }
-        val activeBookId = _playbackState.value?.bookId
-        if (activeBookId != null) {
-            _books.update { list ->
-                list.map {
-                    if (it.id == activeBookId) {
-                        it.copy(voiceName = selectedVoice.name, voiceRegion = selectedVoice.region)
-                    } else {
-                        it
-                    }
-                }
+        _books.update { list ->
+            list.map {
+                it.copy(
+                    voiceName = selectedVoice.name,
+                    voiceRegion = if (selectedVoice.isAiVoice) "AI • ${selectedVoice.gender}" else selectedVoice.gender
+                )
             }
-            persistBooksAsync()
         }
+        persistBooksImmediate()
         refreshVieNeuChapterCacheBanner()
         if (_playbackState.value?.isPlaying == true) {
             playCurrentSentence()
@@ -2229,6 +2237,16 @@ class BookRepositoryImpl : BookRepository {
         persistBooksAsync()
     }
 
+    private fun persistBooksImmediate() {
+        persistJob?.cancel()
+        persistJob = repoScope.launch {
+            val snapshot = _books.value
+            persistMutex.withLock {
+                localStorage?.saveBooks(snapshot)
+            }
+        }
+    }
+
     private fun persistBooksAsync() {
         persistJob?.cancel()
         persistJob = repoScope.launch {
@@ -2618,12 +2636,16 @@ class BookRepositoryImpl : BookRepository {
         val now = System.currentTimeMillis()
         val settings = _appSettings.value
         val coordinator = cloudSyncCoordinator
+        val resolvedDefaultVoiceId = _voiceItems.value
+            .firstOrNull { it.isDefault || it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT }
+            ?.id
+            ?: localStorage?.loadDefaultVoiceId().orEmpty()
         val json = if (coordinator != null) {
             coordinator.buildBackupJson(
                 settings = settings,
                 readingStats = localStorage?.loadReadingStatsSnapshot(),
                 voiceTuning = _voiceTuningSettings.value,
-                defaultVoiceId = localStorage?.loadDefaultVoiceId().orEmpty(),
+                defaultVoiceId = resolvedDefaultVoiceId,
                 pronunciationRules = _pronunciationRules.value,
                 ambientSettings = _ambientMusicSettings.value,
                 books = buildBooksSnapshotForBackup(),
@@ -2763,11 +2785,15 @@ class BookRepositoryImpl : BookRepository {
         val coordinator = cloudSyncCoordinator
             ?: return Result.failure(IllegalStateException("Dịch vụ Google Drive chưa sẵn sàng"))
 
+        val resolvedDefaultVoiceId = _voiceItems.value
+            .firstOrNull { it.isDefault || it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT }
+            ?.id
+            ?: localStorage?.loadDefaultVoiceId().orEmpty()
         val result = coordinator.backupToCloud(
             settings = _appSettings.value,
             readingStats = localStorage?.loadReadingStatsSnapshot(),
             voiceTuning = _voiceTuningSettings.value,
-            defaultVoiceId = localStorage?.loadDefaultVoiceId().orEmpty(),
+            defaultVoiceId = resolvedDefaultVoiceId,
             pronunciationRules = _pronunciationRules.value,
             ambientSettings = _ambientMusicSettings.value,
             books = buildBooksSnapshotForBackup(),

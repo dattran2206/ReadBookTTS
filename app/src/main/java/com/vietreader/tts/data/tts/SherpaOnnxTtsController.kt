@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -155,8 +156,8 @@ class SherpaOnnxTtsController(
 
     private val synthExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread({
-            // Keep ONNX synthesis on performance cores instead of letting Android EAS migrate to little cores
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+            // Keep ONNX synthesis prioritized cleanly even when screen turns off / app backgrounds
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             runnable.run()
         }, "SherpaOnnx-SynthThread").apply {
             priority = Thread.MAX_PRIORITY
@@ -223,6 +224,18 @@ class SherpaOnnxTtsController(
     var onVieNeuSentenceActive: ((Int) -> Unit)? = null
     var onVieNeuChapterCompleted: (() -> Unit)? = null
 
+    private val powerManager: PowerManager? by lazy {
+        modelManager.appContext.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+    }
+
+    private fun readDeviceThermalStatus(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { powerManager?.currentThermalStatus ?: 0 }.getOrDefault(0)
+        } else {
+            0
+        }
+    }
+
     private val vieNeuChapterCache: VieNeuChapterAudioCache by lazy {
         VieNeuChapterAudioCache(File(modelManager.appContext.cacheDir, "vieneu_chapter_audio"))
     }
@@ -245,7 +258,8 @@ class SherpaOnnxTtsController(
             textSanitizer = { raw -> textSanitizer(raw, false) },
             getSentencePauseMs = getSentencePauseMs,
             shouldPrewarmNextChapter = shouldPrewarmNextChapter,
-            loadNextChapterSentences = loadNextChapterSentences
+            loadNextChapterSentences = loadNextChapterSentences,
+            getThermalStatus = { readDeviceThermalStatus() }
         ).apply {
             onSentenceActive = { idx -> onVieNeuSentenceActive?.invoke(idx) }
             onWordRange = { idx, start, end -> this@SherpaOnnxTtsController.onWordRange?.invoke(idx, start, end) }

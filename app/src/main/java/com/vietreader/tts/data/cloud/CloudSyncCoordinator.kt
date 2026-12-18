@@ -833,15 +833,8 @@ class CloudSyncCoordinator(
         return list
     }
 
-    private fun resolveVoiceMetadata(rawVoiceName: String): Pair<String, String> {
-        val matched = VoiceCatalog.defaultVoiceItems.find {
-            it.name.equals(rawVoiceName, ignoreCase = true) ||
-                (!it.systemVoiceName.isNullOrBlank() &&
-                    rawVoiceName.contains(VoiceCatalog.extractVariantKey(it.systemVoiceName), ignoreCase = true))
-        } ?: VoiceCatalog.defaultSystemVoiceItems.first()
-        val region = if (matched.isAiVoice) "AI • ${matched.gender}" else matched.gender
-        return matched.name to region
-    }
+    private fun resolveVoiceMetadata(rawVoiceName: String): Pair<String, String> =
+        com.vietreader.tts.data.local.WordwaveLocalStorage.resolveStoredVoiceMetadata(rawVoiceName)
 
     private fun resolveExtensionFromBook(book: Book, file: File? = null): String {
         val fileExt = file?.extension?.lowercase()?.trim().orEmpty()

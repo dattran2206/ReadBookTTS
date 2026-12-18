@@ -288,20 +288,29 @@ class PlaybackForegroundService : Service() {
             val sessionPlaybackFlow = repository.playbackState
                 .map { it?.copy(activeWordStart = -1, activeWordEnd = -1) }
                 .distinctUntilChanged()
+            val preRenderFlow = repository.chapterAudioCacheState
+                .map { it.isPreRendering }
+                .distinctUntilChanged()
             combine(
                 sessionPlaybackFlow,
                 repository.sleepTimerMinutes,
-                repository.sleepTimerRemainingSeconds
-            ) { playback, sleepMinutes, sleepRemainingSec ->
-                Triple(playback, sleepMinutes, sleepRemainingSec)
-            }.collect { (playback, sleepMinutes, sleepRemainingSec) ->
+                repository.sleepTimerRemainingSeconds,
+                preRenderFlow
+            ) { playback, sleepMinutes, sleepRemainingSec, isPreRendering ->
+                Triple(playback, Pair(sleepMinutes, sleepRemainingSec), isPreRendering)
+            }.collect { (playback, sleepPair, isPreRendering) ->
+                val (sleepMinutes, sleepRemainingSec) = sleepPair
                 if (playback == null || playback.bookId.isBlank()) {
                     idleShutdownJob?.cancel()
                     idleShutdownJob = null
                     if (isForegroundPromoted) {
                         demoteForeground(removeNotification = true)
                     }
-                    releaseWakeLock()
+                    if (!isPreRendering) {
+                        releaseWakeLock()
+                    } else {
+                        acquireWakeLock()
+                    }
                     unregisterNoisyReceiver()
                     return@collect
                 }
@@ -315,8 +324,12 @@ class PlaybackForegroundService : Service() {
                     acquireWakeLock()
                     registerNoisyReceiver()
                 } else {
-                    if (!resumeOnFocusGain) {
+                    if (isPreRendering) {
+                        acquireWakeLock()
+                    } else if (!resumeOnFocusGain) {
                         releaseWakeLock()
+                    }
+                    if (!resumeOnFocusGain) {
                         unregisterNoisyReceiver()
                     }
                     scheduleIdleShutdownIfPaused()
@@ -683,7 +696,9 @@ class PlaybackForegroundService : Service() {
         if (idleShutdownJob?.isActive == true) return
         idleShutdownJob = serviceScope.launch {
             delay(15 * 60 * 1000L)
-            if (repository.playbackState.value?.isPlaying != true) {
+            if (repository.playbackState.value?.isPlaying != true &&
+                !repository.chapterAudioCacheState.value.isPreRendering
+            ) {
                 Log.i(TAG, "Service paused and idle for 15 minutes -> releasing native resources and stopping self")
                 handleStopCommand()
             }

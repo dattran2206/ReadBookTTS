@@ -553,22 +553,6 @@ object PdfBookParser {
     }
 
     fun saveChaptersIndexCache(pdfFile: File, chapters: List<BookChapter>) {
-        val cacheFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx")
-        val tmpFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx.tmp")
-        try {
-            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                chapters.forEach { ch ->
-                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    writer.write("${ch.number}\t$cleanHref\t$cleanTitle\t${ch.durationLabel}\n")
-                }
-            }
-            if (!tmpFile.renameTo(cacheFile)) {
-                tmpFile.copyTo(cacheFile, overwrite = true)
-            }
-        } catch (_: Exception) {
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
-        }
+        ChaptersIndexCache.save(pdfFile, chapters)
     }
 }

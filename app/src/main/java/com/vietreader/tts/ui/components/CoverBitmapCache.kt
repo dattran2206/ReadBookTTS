@@ -21,11 +21,6 @@ object CoverBitmapCache {
         return synchronized(cache) { cache.get(path) }
     }
 
-    fun invalidate(path: String?) {
-        if (path.isNullOrBlank()) return
-        synchronized(cache) { cache.remove(path) }
-    }
-
     suspend fun loadCover(
         path: String?,
         reqWidth: Int = 360,

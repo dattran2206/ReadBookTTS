@@ -78,14 +78,10 @@ interface BookRepository {
         chapterNumber: Int? = null
     ): Result<String>
     fun updateDefaultReadingSpeed(speed: Float)
-    fun toggleCloudSync()
-    fun cycleReminderTime()
     fun updateReadingReminder(enabled: Boolean, hour: Int, minute: Int, days: Set<Int>)
     fun updateReaderProfile(userName: String, userRoleBadge: String)
     fun completeOnboarding(userName: String, userRoleBadge: String)
-    fun cycleDefaultSleepTimer()
     fun updateDefaultSleepTimer(minutes: Int)
-    fun cycleSleepTimer()
     fun setSleepTimer(minutes: Int)
     fun playVoicePreview(
         sampleQuote: String,
@@ -95,7 +91,6 @@ interface BookRepository {
         voiceId: String? = null
     )
     fun stopVoicePreview()
-    fun isTtsSpeaking(): Boolean
     fun releaseAiVoiceEngine()
     fun startChapterPreRender()
     fun startBatchChapterPreRender(chapterCount: Int = 3)

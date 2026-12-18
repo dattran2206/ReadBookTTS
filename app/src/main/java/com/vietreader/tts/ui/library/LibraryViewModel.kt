@@ -14,10 +14,16 @@ import com.vietreader.tts.domain.model.forMiniPlayer
 import com.vietreader.tts.domain.repository.BookRepository
 import com.vietreader.tts.domain.usecase.GetLibraryBooksUseCase
 import com.vietreader.tts.ui.components.AppBottomTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,20 +47,33 @@ class LibraryViewModel(
 
     private val controlState = MutableStateFlow(FilterControlState())
 
-    val uiState: StateFlow<LibraryUiState> = combine(
+    @OptIn(FlowPreview::class)
+    private val debouncedSearchQueryFlow = controlState
+        .map { it.searchQuery }
+        .distinctUntilChanged()
+        .debounce { query -> if (query.isEmpty()) 0L else 150L }
+
+    private val displayedBooksFlow = combine(
         repository.books,
+        controlState.map { it.selectedFilter to it.sortOption }.distinctUntilChanged(),
+        debouncedSearchQueryFlow
+    ) { books, (filter, sortOption), query ->
+        getLibraryBooksUseCase(
+            books = books,
+            filter = filter,
+            sortOption = sortOption,
+            searchQuery = query
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<LibraryUiState> = combine(
+        repository.books.map { it.size }.distinctUntilChanged(),
+        displayedBooksFlow,
         repository.playbackState.distinctForMiniPlayer(),
         controlState
-    ) { books, playbackState, controls ->
-        val filteredBooks = getLibraryBooksUseCase(
-            books = books,
-            filter = controls.selectedFilter,
-            sortOption = controls.sortOption,
-            searchQuery = controls.searchQuery
-        )
-
+    ) { allBooksCount, filteredBooks, playbackState, controls ->
         LibraryUiState(
-            allBooksCount = books.size,
+            allBooksCount = allBooksCount,
             displayedBooks = filteredBooks,
             selectedFilter = controls.selectedFilter,
             sortOption = controls.sortOption,

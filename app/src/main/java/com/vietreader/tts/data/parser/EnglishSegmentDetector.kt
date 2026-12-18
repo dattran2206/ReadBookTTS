@@ -107,8 +107,11 @@ object EnglishSegmentDetector {
         tokens: List<TextToken>,
         dictionaryLookup: (String) -> Boolean
     ): BooleanArray {
-        val isEnglish = BooleanArray(tokens.size)
-        val isAmbiguous = BooleanArray(tokens.size)
+        val n = tokens.size
+        val isEnglish = BooleanArray(n)
+        val isAmbiguous = BooleanArray(n)
+        val lowerWords = arrayOfNulls<String>(n)
+        val queue = ArrayDeque<Int>()
 
         for (i in tokens.indices) {
             val tok = tokens[i]
@@ -117,6 +120,7 @@ object EnglishSegmentDetector {
 
             val lower = tok.text.lowercase()
             if (lower.length < 2) continue
+            lowerWords[i] = lower
 
             val inDict = dictionaryLookup(lower)
             if (!inDict) continue
@@ -125,50 +129,67 @@ object EnglishSegmentDetector {
                 isAmbiguous[i] = true
             } else {
                 isEnglish[i] = true
+                queue.addLast(i)
             }
         }
 
-        // Propagate only to sandwiched ambiguous tokens or true English bridge words
-        // so Vietnamese ngang words like "cho", "hay", "ong", "nam" adjacent to an English
-        // name (e.g. "cho Larry", "hay Google") are NOT turned into English.
-        var changed = true
-        while (changed) {
-            changed = false
-            for (i in tokens.indices) {
-                if (!isAmbiguous[i] || isEnglish[i]) continue
-                val prevWordIdx = findAdjacentWordIndex(tokens, i, step = -1)
-                val nextWordIdx = findAdjacentWordIndex(tokens, i, step = 1)
-                val prevIsEn = prevWordIdx != null && isEnglish[prevWordIdx]
-                val nextIsEn = nextWordIdx != null && isEnglish[nextWordIdx]
-                val lower = tokens[i].text.lowercase()
-                val shouldPromote = (prevIsEn && nextIsEn) ||
-                    ((prevIsEn || nextIsEn) && lower in englishBridgeWords)
-                if (shouldPromote) {
-                    isEnglish[i] = true
-                    changed = true
-                }
+        if (queue.isEmpty()) return isEnglish
+
+        // Precompute immediate previous and next word indices in O(T) respecting sentence-break punctuation.
+        val prevWordIdx = IntArray(n) { -1 }
+        val nextWordIdx = IntArray(n) { -1 }
+        var lastWord = -1
+        for (i in 0 until n) {
+            val tok = tokens[i]
+            if (tok.isWord) {
+                prevWordIdx[i] = lastWord
+                lastWord = i
+            } else if (isSentenceBreakToken(tok.text)) {
+                lastWord = -1
             }
+        }
+        var nextWord = -1
+        for (i in n - 1 downTo 0) {
+            val tok = tokens[i]
+            if (tok.isWord) {
+                nextWordIdx[i] = nextWord
+                nextWord = i
+            } else if (isSentenceBreakToken(tok.text)) {
+                nextWord = -1
+            }
+        }
+
+        // O(T) BFS propagation: promote only sandwiched ambiguous tokens or true English bridge words
+        // so Vietnamese ngang words like "cho", "hay", "ong", "nam" adjacent to an English name stay Vietnamese.
+        fun tryPromote(candIdx: Int) {
+            if (candIdx < 0 || !isAmbiguous[candIdx] || isEnglish[candIdx]) return
+            val prevIdx = prevWordIdx[candIdx]
+            val nextIdx = nextWordIdx[candIdx]
+            val prevIsEn = prevIdx >= 0 && isEnglish[prevIdx]
+            val nextIsEn = nextIdx >= 0 && isEnglish[nextIdx]
+            val lower = lowerWords[candIdx] ?: return
+            val shouldPromote = (prevIsEn && nextIsEn) ||
+                ((prevIsEn || nextIsEn) && lower in englishBridgeWords)
+            if (shouldPromote) {
+                isEnglish[candIdx] = true
+                queue.addLast(candIdx)
+            }
+        }
+
+        while (queue.isNotEmpty()) {
+            val idx = queue.removeFirst()
+            tryPromote(prevWordIdx[idx])
+            tryPromote(nextWordIdx[idx])
         }
 
         return isEnglish
     }
 
-    private fun findAdjacentWordIndex(
-        tokens: List<TextToken>,
-        fromIndex: Int,
-        step: Int
-    ): Int? {
-        var idx = fromIndex + step
-        while (idx in tokens.indices) {
-            val tok = tokens[idx]
-            if (tok.isWord) return idx
-            // Stop propagation across sentence-ending punctuation or parentheses/quotes with breaks
-            if (tok.text.any { it == '.' || it == '!' || it == '?' || it == '\n' }) {
-                return null
-            }
-            idx += step
+    private fun isSentenceBreakToken(text: String): Boolean {
+        for (ch in text) {
+            if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') return true
         }
-        return null
+        return false
     }
 
     /**

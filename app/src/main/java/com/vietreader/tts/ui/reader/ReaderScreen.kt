@@ -210,7 +210,6 @@ fun ReaderRoute(
         onToggleControlsCollapsed = viewModel::onToggleControlsCollapsed,
         onToggleOverflowMenu = viewModel::onToggleOverflowMenu,
         onDismissOverflowMenu = viewModel::onDismissOverflowMenu,
-        onCycleSleepTimer = viewModel::onCycleSleepTimer,
         onOpenSleepTimerSheet = viewModel::onOpenSleepTimerSheet,
         onDismissSleepTimerSheet = viewModel::onDismissSleepTimerSheet,
         onSelectSleepTimerMinutes = viewModel::onSelectSleepTimerMinutes,
@@ -262,7 +261,6 @@ fun ReaderScreen(
     onToggleControlsCollapsed: () -> Unit,
     onToggleOverflowMenu: () -> Unit,
     onDismissOverflowMenu: () -> Unit,
-    onCycleSleepTimer: () -> Unit,
     onToggleAutoScroll: () -> Unit,
     onHighlightLevelChange: (HighlightLevel) -> Unit,
     modifier: Modifier = Modifier,
@@ -395,7 +393,6 @@ fun ReaderScreen(
                     onModeChange = onModeChange,
                     onToggleOverflowMenu = onToggleOverflowMenu,
                     onDismissOverflowMenu = onDismissOverflowMenu,
-                    onCycleSleepTimer = onCycleSleepTimer,
                     onOpenSleepTimerSheet = onOpenSleepTimerSheet,
                     onToggleAutoScroll = onToggleAutoScroll,
                     onHighlightLevelChange = onHighlightLevelChange,
@@ -2663,7 +2660,6 @@ private fun ReaderScreenPreview() {
             onToggleControlsCollapsed = {},
             onToggleOverflowMenu = {},
             onDismissOverflowMenu = {},
-            onCycleSleepTimer = {},
             onToggleAutoScroll = {},
             onHighlightLevelChange = {}
         )

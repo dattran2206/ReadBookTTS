@@ -1,7 +1,6 @@
 package com.vietreader.tts.data.tts.vieneu
 
 import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.util.Log
@@ -21,7 +20,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -73,6 +71,7 @@ class VieNeuV3TurboEngine(
         private const val BURST_MIN_MS = 30
 
         private val FRAME_MARKUP_RE = Regex("<\\|emotion_\\d+\\|>|</?en>")
+        private val WHITESPACE_RE = Regex("\\s+")
         private const val IPA_VOWELS = "aeiouyæɐɑɒɔəɘɛɜɤɯɵøœʉʊʌɪɨɚɝᵻᵿ"
 
         /**
@@ -150,7 +149,7 @@ class VieNeuV3TurboEngine(
             raw: String,
             maxChars: Int = MAX_CHUNK_CHARS
         ): List<Pair<String, Float>> {
-            val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+            val cleaned = raw.trim().replace(WHITESPACE_RE, " ")
             if (cleaned.isEmpty()) return emptyList()
 
             val rawSentences = cleaned.split(SENTENCE_BOUNDARY_RE)
@@ -1597,7 +1596,7 @@ class VieNeuV3TurboEngine(
     private fun syllableCount(phonemes: String): Int {
         val stripped = FRAME_MARKUP_RE.replace(phonemes, "")
         var total = 0
-        for (tok in stripped.split(Regex("\\s+"))) {
+        for (tok in stripped.split(WHITESPACE_RE)) {
             if (tok.isEmpty()) continue
             var groups = 0
             var inV = false

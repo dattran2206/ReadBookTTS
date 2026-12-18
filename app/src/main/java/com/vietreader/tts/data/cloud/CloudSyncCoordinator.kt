@@ -3,9 +3,8 @@ package com.vietreader.tts.data.cloud
 import android.content.Context
 import android.util.Log
 import com.vietreader.tts.data.local.WordwaveLocalStorage
+import com.vietreader.tts.data.parser.DocumentParserRegistry
 import com.vietreader.tts.data.parser.EpubAndTxtParser
-import com.vietreader.tts.data.parser.PdfBookParser
-import com.vietreader.tts.data.parser.TxtBookParser
 import com.vietreader.tts.domain.model.AmbientMusicSettings
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
@@ -16,7 +15,6 @@ import com.vietreader.tts.domain.model.ChapterStatus
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PronunciationRule
 import com.vietreader.tts.domain.model.ReadingThemeMode
-import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceTuningSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -532,28 +530,51 @@ class CloudSyncCoordinator(
 
         // 6. Restore Books (match existing OR download binary from Drive & parse)
         val workingBooks = currentBooks.toMutableList()
-        val localHashByBookId = mutableMapOf<String, String>()
-        for (book in workingBooks) {
-            val path = book.epubFilePath
-            if (!path.isNullOrBlank()) {
-                val f = File(path)
-                if (f.exists() && f.isFile) {
-                    runCatching { computeFileSha256(f) }
-                        .onSuccess { localHashByBookId[book.id] = it }
-                        .onFailure { Log.w(TAG, "Hash failed for ${book.title}: ${it.message}") }
-                }
-            }
-        }
-
         var restoredBooksCount = 0
         var downloadedBooksCount = 0
         var missingBookFilesCount = 0
 
         val bArray = root.optJSONArray("books")
-        if (bArray != null) {
+        if (bArray != null && bArray.length() > 0) {
             val booksDir = File(context.filesDir, "books").apply { mkdirs() }
             val booksDirCanonical = booksDir.canonicalPath
-            val usedBookIds = workingBooks.map { it.id }.toMutableSet()
+            val usedBookIds = HashSet<String>(workingBooks.size * 2)
+            val indexById = HashMap<String, Int>(workingBooks.size * 2)
+            val indexByNormKey = HashMap<Triple<BookFormat, String, String>, Int>(workingBooks.size * 2)
+            for (idx in workingBooks.indices) {
+                val b = workingBooks[idx]
+                usedBookIds.add(b.id)
+                indexById.putIfAbsent(b.id, idx)
+                indexByNormKey.putIfAbsent(
+                    Triple(b.format, b.title.trim().lowercase(), b.author.trim().lowercase()),
+                    idx
+                )
+            }
+
+            // Compute local SHA-256 hashes only when the backup payload actually contains contentHash entries.
+            var needsHashLookup = false
+            for (i in 0 until bArray.length()) {
+                if (bArray.getJSONObject(i).optString("contentHash", "").isNotBlank()) {
+                    needsHashLookup = true
+                    break
+                }
+            }
+            val indexByHash: HashMap<String, Int>? = if (needsHashLookup && workingBooks.isNotEmpty()) {
+                HashMap<String, Int>(workingBooks.size * 2).also { map ->
+                    for (idx in workingBooks.indices) {
+                        val book = workingBooks[idx]
+                        val path = book.epubFilePath
+                        if (!path.isNullOrBlank()) {
+                            val f = File(path)
+                            if (f.exists() && f.isFile) {
+                                runCatching { computeFileSha256(f) }
+                                    .onSuccess { hash -> map.putIfAbsent(hash, idx) }
+                                    .onFailure { Log.w(TAG, "Hash failed for ${book.title}: ${it.message}") }
+                            }
+                        }
+                    }
+                }
+            } else null
 
             for (i in 0 until bArray.length()) {
                 val bObj = bArray.getJSONObject(i)
@@ -573,8 +594,9 @@ class CloudSyncCoordinator(
 
                 val restoredBookmarks = parseBookmarksArray(bObj.optJSONArray("bookmarks"))
                 val matchedIdx = findMatchingBookIndex(
-                    books = workingBooks,
-                    localHashByBookId = localHashByBookId,
+                    indexByHash = indexByHash,
+                    indexById = indexById,
+                    indexByNormKey = indexByNormKey,
                     contentHash = contentHash,
                     backedUpId = backedUpId,
                     title = title,
@@ -621,32 +643,16 @@ class CloudSyncCoordinator(
                         val (resolvedVoiceName, resolvedVoiceRegion) = resolveVoiceMetadata(
                             bObj.optString("voiceName", "Giọng hệ thống 1")
                         )
-                        val parsedBook = when (safeExt) {
-                            "pdf" -> PdfBookParser.parsePdfFile(
+                        val parsedBook = DocumentParserRegistry
+                            .resolveByExtension(safeExt)
+                            .parseLocalFile(
                                 context = context,
                                 bookId = safeBookId,
-                                pdfFile = destFile,
+                                file = destFile,
                                 originalFileName = originalFileName,
                                 defaultVoiceName = resolvedVoiceName,
                                 defaultVoiceRegion = resolvedVoiceRegion
                             )
-                            "txt" -> TxtBookParser.parseTxtFile(
-                                context = context,
-                                bookId = safeBookId,
-                                txtFile = destFile,
-                                originalFileName = originalFileName,
-                                defaultVoiceName = resolvedVoiceName,
-                                defaultVoiceRegion = resolvedVoiceRegion
-                            )
-                            else -> EpubAndTxtParser.parseLocalEpubFile(
-                                context = context,
-                                bookId = safeBookId,
-                                epubFile = destFile,
-                                originalFileName = originalFileName,
-                                defaultVoiceName = resolvedVoiceName,
-                                defaultVoiceRegion = resolvedVoiceRegion
-                            )
-                        }
                         createdCoverPath = parsedBook.coverImagePath
                         val restoredBook = applyBackedUpProgressToBook(
                             book = parsedBook.copy(
@@ -658,10 +664,16 @@ class CloudSyncCoordinator(
                             restoredBookmarks = restoredBookmarks
                         )
                         usedBookIds.add(safeBookId)
-                        if (contentHash.isNotBlank()) {
-                            localHashByBookId[safeBookId] = contentHash
-                        }
                         workingBooks.add(restoredBook)
+                        val addedIdx = workingBooks.lastIndex
+                        indexById.putIfAbsent(safeBookId, addedIdx)
+                        indexByNormKey.putIfAbsent(
+                            Triple(restoredBook.format, restoredBook.title.trim().lowercase(), restoredBook.author.trim().lowercase()),
+                            addedIdx
+                        )
+                        if (contentHash.isNotBlank()) {
+                            indexByHash?.putIfAbsent(contentHash, addedIdx)
+                        }
                         downloadedBooksCount++
                         restoredBooksCount++
                     } catch (ce: CancellationException) {
@@ -694,29 +706,23 @@ class CloudSyncCoordinator(
     }
 
     private fun findMatchingBookIndex(
-        books: List<Book>,
-        localHashByBookId: Map<String, String>,
+        indexByHash: Map<String, Int>?,
+        indexById: Map<String, Int>,
+        indexByNormKey: Map<Triple<BookFormat, String, String>, Int>,
         contentHash: String,
         backedUpId: String,
         title: String,
         author: String,
         format: BookFormat
     ): Int {
-        if (contentHash.isNotBlank()) {
-            val byHash = books.indexOfFirst { localHashByBookId[it.id] == contentHash }
-            if (byHash >= 0) return byHash
+        if (contentHash.isNotBlank() && indexByHash != null) {
+            indexByHash[contentHash]?.let { return it }
         }
         if (backedUpId.isNotBlank()) {
-            val byId = books.indexOfFirst { it.id == backedUpId }
-            if (byId >= 0) return byId
+            indexById[backedUpId]?.let { return it }
         }
-        val normTitle = title.trim().lowercase()
-        val normAuthor = author.trim().lowercase()
-        return books.indexOfFirst {
-            it.format == format &&
-                it.title.trim().lowercase() == normTitle &&
-                it.author.trim().lowercase() == normAuthor
-        }
+        val key = Triple(format, title.trim().lowercase(), author.trim().lowercase())
+        return indexByNormKey[key] ?: -1
     }
 
     private fun applyBackedUpProgressToBook(

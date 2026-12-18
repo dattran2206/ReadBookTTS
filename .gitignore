@@ -90,6 +90,11 @@ $RECYCLE.BIN/
 .Trashes
 
 # ====================================================================
+# Local Sample Books & Copyrighted Assets
+# ====================================================================
+documents/mybooks/
+
+# ====================================================================
 # Exceptions (Ensure Critical Project Libraries are Tracked)
 # ====================================================================
 # Keep local native library dependencies

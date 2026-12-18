@@ -6,7 +6,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
-import java.util.regex.Pattern
 import java.util.zip.GZIPInputStream
 
 /**
@@ -31,35 +30,29 @@ object EnglishPhoneticNormalizer {
     private val camelSplitRegex = Regex("(?<=[a-z])(?=[A-Z])")
     private val asciiAlphaWordRegex = Regex("^[A-Za-z][A-Za-z']*$")
 
-    private data class PhoneticReplacement(
-        val pattern: Pattern,
-        val replacement: String,
-        val rawLength: Int
-    )
+    private class PhoneticTrieNode {
+        val children = HashMap<Char, PhoneticTrieNode>(4)
+        var caseInsensitiveReplacement: String? = null
+        var caseSensitiveMap: HashMap<String, String>? = null
+    }
 
-    private val rules: List<PhoneticReplacement>
+    private val ruleTrieRoot = PhoneticTrieNode()
 
     init {
-        val ruleList = mutableListOf<PhoneticReplacement>()
-
         fun addRule(english: String, vietnamese: String, caseSensitive: Boolean = false) {
-            try {
-                val escaped = Pattern.quote(english)
-                val flags = if (caseSensitive) {
-                    Pattern.UNICODE_CASE
-                } else {
-                    Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            if (english.isEmpty()) return
+            var node = ruleTrieRoot
+            for (ch in english) {
+                val lowerCh = ch.lowercaseChar()
+                node = node.children.getOrPut(lowerCh) { PhoneticTrieNode() }
+            }
+            if (caseSensitive) {
+                val map = node.caseSensitiveMap ?: HashMap<String, String>(2).also {
+                    node.caseSensitiveMap = it
                 }
-                val patternStr = "(?<![\\p{L}\\p{N}])$escaped(?![\\p{L}\\p{N}])"
-                ruleList.add(
-                    PhoneticReplacement(
-                        pattern = Pattern.compile(patternStr, flags),
-                        replacement = vietnamese,
-                        rawLength = english.length
-                    )
-                )
-            } catch (e: Exception) {
-                android.util.Log.e("EnglishNormalizer", "Failed compiling rule for '$english'", e)
+                map[english] = vietnamese
+            } else {
+                node.caseInsensitiveReplacement = vietnamese
             }
         }
 
@@ -485,8 +478,6 @@ object EnglishPhoneticNormalizer {
         addRule("hotel", "hô ten")
         addRule("checkin", "chếch in")
         addRule("check-in", "chếch in")
-
-        rules = ruleList.sortedByDescending { it.rawLength }
     }
 
     /**
@@ -629,13 +620,7 @@ object EnglishPhoneticNormalizer {
     fun normalize(text: String): String {
         if (text.isBlank()) return text
         return try {
-            var result = text
-            for (rule in rules) {
-                val matcher = rule.pattern.matcher(result)
-                if (matcher.find()) {
-                    result = matcher.replaceAll(rule.replacement)
-                }
-            }
+            val result = applyCuratedPhoneticRules(text)
             val dict = cmuDict
             if (dict.isEmpty()) {
                 return result
@@ -645,6 +630,53 @@ object EnglishPhoneticNormalizer {
             Log.e(TAG, "Error during phonetic normalization", e)
             text
         }
+    }
+
+    /**
+     * Single-pass longest-match Trie replacement with boundary checks `(?<![\p{L}\p{N}])...(?![\p{L}\p{N}])`.
+     * Runs in O(L) with zero regex Matcher allocations and zero String copies when no rules match.
+     */
+    private fun applyCuratedPhoneticRules(text: String): String {
+        val n = text.length
+        var sb: StringBuilder? = null
+        var i = 0
+        while (i < n) {
+            val ch = text[i]
+            val leftBoundaryOk = i == 0 || !text[i - 1].isLetterOrDigit()
+            var matchedEnd = -1
+            var matchedReplacement: String? = null
+            if (leftBoundaryOk) {
+                var node: PhoneticTrieNode? = ruleTrieRoot.children[ch.lowercaseChar()]
+                var j = i + 1
+                while (node != null) {
+                    val rightBoundaryOk = j == n || !text[j].isLetterOrDigit()
+                    if (rightBoundaryOk) {
+                        val csMap = node.caseSensitiveMap
+                        val csHit = csMap?.get(text.substring(i, j))
+                        val candidate = csHit ?: node.caseInsensitiveReplacement
+                        if (candidate != null) {
+                            matchedEnd = j
+                            matchedReplacement = candidate
+                        }
+                    }
+                    if (j >= n) break
+                    node = node.children[text[j].lowercaseChar()]
+                    j++
+                }
+            }
+            if (matchedReplacement != null && matchedEnd > i) {
+                val out = sb ?: StringBuilder(n + 32).also {
+                    it.append(text, 0, i)
+                    sb = it
+                }
+                out.append(matchedReplacement)
+                i = matchedEnd
+            } else {
+                sb?.append(ch)
+                i++
+            }
+        }
+        return sb?.toString() ?: text
     }
 
     private fun normalizeUnknownEnglishWithDictionary(

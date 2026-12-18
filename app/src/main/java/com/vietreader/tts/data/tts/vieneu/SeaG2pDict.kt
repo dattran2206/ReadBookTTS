@@ -210,12 +210,6 @@ class SeaG2pDict(file: File) : Closeable {
         return null
     }
 
-    fun hasEnglish(word: String): Boolean {
-        val merged = lookupMerged(word)
-        if (merged != null && merged.startsWith("<en>")) return true
-        return lookupCommon(word) != null
-    }
-
     override fun close() {
         runCatching { channel.close() }
         runCatching { raf.close() }

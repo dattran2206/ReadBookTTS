@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * fallback to dynamic FP32 `Gemm(transB=1)` if INT8 init fails.
  */
 class NativeGemmHead(
-    private val env: OrtEnvironment,
+    env: OrtEnvironment,
     private val hiddenSize: Int,
     private val audioVocabSize: Int,
     private val textVocabSize: Int,
@@ -333,8 +333,8 @@ class NativeGemmHead(
             singleInputFeed = mapOf("A" to vecTensor)
 
             val audioMatSize = audioVocabSize * hiddenSize
-            var builtInt8Audio: Array<OrtSession>? = null
-            var builtInt8Text: OrtSession? = null
+            var builtInt8Audio: Array<OrtSession>?
+            var builtInt8Text: OrtSession?
             val int8Created = ArrayList<AutoCloseable>()
             try {
                 builtInt8Audio = Array(nVq) { ch ->

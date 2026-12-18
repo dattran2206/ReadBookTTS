@@ -18,7 +18,6 @@ import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.TranscriptSentence
 import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceCatalog
-import com.vietreader.tts.domain.model.VoiceGroup
 import com.vietreader.tts.domain.model.VoiceInstallStatus
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceTuningSettings
@@ -35,6 +34,7 @@ import java.util.UUID
 class WordwaveLocalStorage(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("wordwave_preferences", Context.MODE_PRIVATE)
+    private val progressStore = PlaybackProgressStore(context)
     private val stateFile = File(context.filesDir, "wordwave_library_state.json")
     private val ioLock = Any()
 
@@ -174,12 +174,12 @@ class WordwaveLocalStorage(private val context: Context) {
                 }
 
                 val bookmarks = parseBookmarksJson(obj.optJSONArray("bookmarks")).orEmpty()
-                val currentChapterNum = obj.optInt("currentChapterNumber", 1)
-                val progressPercent = obj.optInt("progressPercent", 0)
-                val currentSentenceIndex = obj.optInt("currentSentenceIndex", 0).coerceAtLeast(0)
-                val currentPositionSeconds = obj.optInt("currentPositionSeconds", 0)
-                val currentChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
-                val currentChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
+                val jsonChapterNum = obj.optInt("currentChapterNumber", 1)
+                val jsonProgressPercent = obj.optInt("progressPercent", 0)
+                val jsonSentenceIndex = obj.optInt("currentSentenceIndex", 0).coerceAtLeast(0)
+                val jsonPositionSeconds = obj.optInt("currentPositionSeconds", 0)
+                val jsonChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
+                val jsonChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
                 val remainingLabel = obj.optString("remainingTimeLabel", "00:00")
                 val rawVoiceName = obj.optString("voiceName", "Giọng hệ thống 1")
                 val (voiceName, voiceRegion) = resolveStoredVoiceMetadata(
@@ -188,7 +188,7 @@ class WordwaveLocalStorage(private val context: Context) {
                 )
                 val isCompleted = obj.optBoolean("isCompleted", false)
                 val isNew = obj.optBoolean("isNew", false)
-                val lastReadEpoch = obj.optLong("lastReadEpochMillis", 0L)
+                val jsonLastReadEpoch = obj.optLong("lastReadEpochMillis", 0L)
                 val coverImagePath = obj.optString("coverImagePath").takeIf { it.isNotBlank() }
                 val title = obj.optString("title", "Sách đã nhập")
                 val author = obj.optString("author", "Tác giả chưa rõ")
@@ -196,13 +196,27 @@ class WordwaveLocalStorage(private val context: Context) {
                 val genreLabel = obj.optString("genreLabel", "Tiểu thuyết")
                 val totalDurationFormatted = obj.optString("totalDurationFormatted", "00:00")
                 val totalChaptersCount = obj.optInt("totalChaptersCount", 1)
-                val currentChapterProgressPercent = if (obj.has("currentChapterProgressPercent")) {
+                val jsonChapterProgressPercent = if (obj.has("currentChapterProgressPercent")) {
                     obj.optInt("currentChapterProgressPercent", 0).coerceIn(0, 100)
                 } else if (totalChaptersCount <= 1) {
-                    progressPercent.coerceIn(0, 100)
+                    jsonProgressPercent.coerceIn(0, 100)
                 } else {
                     0
                 }
+                val hot = progressStore.loadProgress(id)
+                val useHot = hot != null && hot.lastReadEpochMillis > jsonLastReadEpoch
+                val currentChapterNum = if (useHot) hot!!.currentChapterNumber else jsonChapterNum
+                val progressPercent = if (useHot) hot!!.progressPercent else jsonProgressPercent
+                val currentSentenceIndex = if (useHot) hot!!.currentSentenceIndex else jsonSentenceIndex
+                val currentPositionSeconds = if (useHot) hot!!.currentPositionSeconds else jsonPositionSeconds
+                val currentChapterProgressPercent = if (useHot) hot!!.currentChapterProgressPercent else jsonChapterProgressPercent
+                val lastReadEpoch = if (useHot) hot!!.lastReadEpochMillis else jsonLastReadEpoch
+                val currentChapterShort = if (useHot && hot!!.currentChapterNumber != jsonChapterNum) {
+                    "Chương ${hot.currentChapterNumber}"
+                } else {
+                    jsonChapterShort
+                }
+
                 val synopsis = obj.optString("synopsis", "")
                 val formatName = obj.optString("format", BookFormat.EPUB.name)
                 val format = runCatching { BookFormat.valueOf(formatName) }.getOrDefault(BookFormat.EPUB)
@@ -217,6 +231,11 @@ class WordwaveLocalStorage(private val context: Context) {
                     currentChapterNumber = currentChapterNum,
                     currentProgressPercent = currentChapterProgressPercent
                 )
+                val currentChapterTitle = if (useHot && hot!!.currentChapterNumber != jsonChapterNum) {
+                    chapters.find { it.number == currentChapterNum }?.title ?: "Chương $currentChapterNum"
+                } else {
+                    jsonChapterTitle
+                }
 
                 // Lazy load: sentences are loaded on-demand when entering Reader, not during initial library restore
                 val sentences = emptyList<TranscriptSentence>()
@@ -268,6 +287,18 @@ class WordwaveLocalStorage(private val context: Context) {
             quarantineCorruptFile(stateFile)
             emptyList()
         }
+    }
+
+    fun saveBookProgressHot(bookId: String, snapshot: BookProgressSnapshot) {
+        progressStore.saveProgress(bookId, snapshot)
+    }
+
+    fun removeBookProgressHot(bookId: String) {
+        progressStore.removeProgress(bookId)
+    }
+
+    fun clearAllBookProgressHot() {
+        progressStore.clearAll()
     }
 
     fun saveBooks(books: List<Book>) = synchronized(ioLock) {
@@ -503,16 +534,6 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun saveDefaultVoiceId(voiceId: String) {
         prefs.edit().putString("default_system_voice_id", voiceId).apply()
-    }
-
-    fun loadVoiceItems(): List<VoiceItem> {
-        val installedAiIds = AiVoiceModelManager(context).getInstalledAiVoiceIds()
-        val defaultId = loadDefaultVoiceId()
-        return VoiceCatalog.buildCombinedVoiceItems(
-            discoveredVoices = emptyList(),
-            installedAiVoiceIds = installedAiIds,
-            activeDefaultId = defaultId
-        )
     }
 
     fun saveVoiceItems(voices: List<VoiceItem>) {

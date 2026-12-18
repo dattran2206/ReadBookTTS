@@ -147,33 +147,6 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
-    suspend fun uploadBackupToDrive(backupJson: String): Result<String> {
-        return withDriveToken { token ->
-            val existing = findBackupFiles(token)
-            val fileId = uploadJsonToAppData(
-                token = token,
-                fileName = BACKUP_FILENAME,
-                json = backupJson,
-                existingFileId = existing.firstOrNull()?.id
-            )
-            if (existing.size > 1) {
-                existing.drop(1).forEach { stale ->
-                    deleteFileBestEffort(token, stale.id)
-                }
-            }
-            fileId
-        }
-    }
-
-    suspend fun downloadBackupFromDrive(): Result<String> {
-        return withDriveToken { token ->
-            val files = findBackupFiles(token)
-            val target = files.firstOrNull()
-                ?: throw IllegalStateException("Không tìm thấy bản sao lưu nào trên Google Drive của tài khoản này.")
-            downloadTextFile(token, target.id)
-        }
-    }
-
     private fun fetchOAuthToken(account: android.accounts.Account): String {
         return GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
     }

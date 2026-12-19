@@ -21,6 +21,7 @@ import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.BookBookmark
+import com.vietreader.tts.domain.model.BookChapter
 import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.ChapterStatus
 import com.vietreader.tts.domain.model.HighlightLevel
@@ -557,7 +558,17 @@ class BookRepositoryImpl : BookRepository {
         _selectedBookIdForDetail.value = bookId
         localStorage?.saveLastSelectedBookId(bookId)
         val selectedBook = _books.value.find { it.id == bookId } ?: return
-        val targetChapter = selectedBook.chapters.find { it.number == chapterNumber } ?: return
+        val targetChapter = selectedBook.chapters.find { it.number == chapterNumber }
+            ?: selectedBook.chapters.firstOrNull()
+            ?: BookChapter(
+                number = chapterNumber.coerceAtLeast(1),
+                title = selectedBook.currentChapterTitle.ifBlank { "Mở đầu" },
+                durationLabel = "10:00",
+                status = ChapterStatus.PLAYING,
+                progressPercent = 0,
+                remainingLabel = "Còn 10:00",
+                entryHref = ""
+            )
 
         val targetTitle = targetChapter.fullDisplayTitle
         val targetShort = "Chương ${targetChapter.number}"

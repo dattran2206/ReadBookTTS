@@ -231,8 +231,12 @@ class WordwaveLocalStorage(private val context: Context) {
                     currentChapterNumber = currentChapterNum,
                     currentProgressPercent = currentChapterProgressPercent
                 )
-                val currentChapterTitle = if (useHot && hot!!.currentChapterNumber != jsonChapterNum) {
-                    chapters.find { it.number == currentChapterNum }?.title ?: "Chương $currentChapterNum"
+                val currentChapterTitle = if ((useHot && hot!!.currentChapterNumber != jsonChapterNum) ||
+                    (jsonChapterTitle == "Mở đầu" && chapters.isNotEmpty())
+                ) {
+                    chapters.find { it.number == currentChapterNum }?.fullDisplayTitle
+                        ?: chapters.firstOrNull()?.fullDisplayTitle
+                        ?: "Chương $currentChapterNum"
                 } else {
                     jsonChapterTitle
                 }

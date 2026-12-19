@@ -611,24 +611,25 @@ object EpubAndTxtParser {
                 var event = parser.eventType
                 while (event != XmlPullParser.END_DOCUMENT) {
                     if (event == XmlPullParser.START_TAG) {
-                        val tagName = parser.name.lowercase()
+                        val tagName = parser.name.lowercase(Locale.ROOT)
+                        val localName = tagName.substringAfter(':')
                         when {
-                            tagName == "dc:title" || tagName.endsWith(":title") -> {
+                            tagName == "dc:title" || localName == "title" -> {
                                 val text = parser.nextText().trim()
                                 if (title.isBlank() && text.isNotBlank()) title = text
                             }
-                            tagName == "dc:creator" || tagName.endsWith(":creator") -> {
+                            tagName == "dc:creator" || localName == "creator" -> {
                                 val text = parser.nextText().trim()
                                 if (author.isBlank() && text.isNotBlank()) author = text
                             }
-                            tagName == "dc:description" || tagName.endsWith(":description") -> {
+                            tagName == "dc:description" || localName == "description" -> {
                                 val rawDesc = parser.nextText().trim()
                                 if (description.isBlank() && rawDesc.isNotBlank()) {
                                     description = cleanBookDescription(rawDesc)
                                 }
                             }
-                            tagName == "meta" -> {
-                                val metaName = parser.getAttributeValue(null, "name")?.lowercase()
+                            localName == "meta" -> {
+                                val metaName = parser.getAttributeValue(null, "name")?.lowercase(Locale.ROOT)
                                 val metaContent = parser.getAttributeValue(null, "content")?.trim()
                                 if (metaName == "cover" && !metaContent.isNullOrBlank()) {
                                     coverMetaId = metaContent
@@ -636,7 +637,7 @@ object EpubAndTxtParser {
                                     seriesGenre = metaContent
                                 }
                             }
-                            tagName == "item" -> {
+                            localName == "item" -> {
                                 val id = parser.getAttributeValue(null, "id")
                                 val href = parser.getAttributeValue(null, "href")
                                 val properties = parser.getAttributeValue(null, "properties") ?: ""
@@ -647,10 +648,10 @@ object EpubAndTxtParser {
                                     }
                                 }
                             }
-                            tagName == "spine" -> {
+                            localName == "spine" -> {
                                 tocItemId = parser.getAttributeValue(null, "toc")
                             }
-                            tagName == "itemref" -> {
+                            localName == "itemref" -> {
                                 val idref = parser.getAttributeValue(null, "idref")
                                 if (!idref.isNullOrBlank()) {
                                     spineIds.add(idref)
@@ -841,9 +842,10 @@ object EpubAndTxtParser {
                 var event = parser.eventType
 
                 while (event != XmlPullParser.END_DOCUMENT) {
+                    val localName = parser.name?.lowercase(Locale.ROOT)?.substringAfter(':').orEmpty()
                     when (event) {
                         XmlPullParser.START_TAG -> {
-                            when (parser.name.lowercase()) {
+                            when (localName) {
                                 "navlabel" -> insideNavLabel = true
                                 "text" -> if (insideNavLabel) {
                                     currentLabel = parser.nextText().trim()
@@ -867,7 +869,7 @@ object EpubAndTxtParser {
                             }
                         }
                         XmlPullParser.END_TAG -> {
-                            if (parser.name.equals("navLabel", ignoreCase = true)) {
+                            if (localName == "navlabel") {
                                 insideNavLabel = false
                             }
                         }

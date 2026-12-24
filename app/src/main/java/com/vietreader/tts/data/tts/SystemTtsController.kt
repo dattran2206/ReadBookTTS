@@ -34,13 +34,11 @@ class SystemTtsController(
     private var tts: TextToSpeech? = null
 
     private val _isReady = MutableStateFlow(false)
-    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
     private val _availableVoices = MutableStateFlow<List<Voice>>(emptyList())
-    val availableVoices: StateFlow<List<Voice>> = _availableVoices.asStateFlow()
 
     var onSentenceStart: ((Int) -> Unit)? = null
     var onSentenceDone: ((Int) -> Unit)? = null

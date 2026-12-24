@@ -119,7 +119,7 @@ object PdfBookParser {
         val (coverFilePath, coverGradient) = extractFirstPageCover(context, pdfFile, bookId, cleanTitle, authorName)
 
         // 3. Cache chapters index for 1ms subsequent lookups
-        saveChaptersIndexCache(pdfFile, extractedChapters)
+        ChaptersIndexCache.save(pdfFile, extractedChapters)
 
         val (firstSentences, firstDurationSec) = firstChapterResult
 
@@ -562,9 +562,5 @@ object PdfBookParser {
         } else {
             generateGroupedPageChapters(totalPages)
         }
-    }
-
-    fun saveChaptersIndexCache(pdfFile: File, chapters: List<BookChapter>) {
-        ChaptersIndexCache.save(pdfFile, chapters)
     }
 }

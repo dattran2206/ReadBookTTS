@@ -110,7 +110,6 @@ interface BookRepository {
     fun exportBackupJson(): String
     fun restoreBackupFromJson(jsonString: String): Result<String>
     fun updateBackupAccountEmail(email: String)
-    fun getBackupStats(): Triple<Int, Int, Int>
     suspend fun syncBackupToGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
     suspend fun restoreBackupFromGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
     fun getGoogleDriveSyncManager(): com.vietreader.tts.data.cloud.GoogleDriveSyncManager?

@@ -164,7 +164,7 @@ object TxtBookParser {
         }
 
         // Cache chapters metadata in .chapters.v2.idx for 1ms index lookups
-        saveChaptersIndexCache(txtFile, chapters)
+        ChaptersIndexCache.save(txtFile, chapters)
 
         // Load sentences for Chapter 1
         val firstChapter = chapters.first()
@@ -336,9 +336,5 @@ object TxtBookParser {
             clean = clean.take(77) + "..."
         }
         return clean.ifBlank { "Chương $fallbackNum" }
-    }
-
-    fun saveChaptersIndexCache(txtFile: File, chapters: List<BookChapter>) {
-        ChaptersIndexCache.save(txtFile, chapters)
     }
 }

@@ -135,9 +135,6 @@ class VieNeuAudiobookPlayer(
     private val _cacheState = MutableStateFlow(ChapterAudioCacheState())
     val cacheState: StateFlow<ChapterAudioCacheState> = _cacheState.asStateFlow()
 
-    private val _isPlayingAudio = MutableStateFlow(false)
-    val isPlayingAudio: StateFlow<Boolean> = _isPlayingAudio.asStateFlow()
-
     var onSentenceActive: ((Int) -> Unit)? = null
     var onWordRange: ((sentenceIndex: Int, start: Int, end: Int) -> Unit)? = null
     var onChapterCompleted: (() -> Unit)? = null
@@ -239,7 +236,6 @@ class VieNeuAudiobookPlayer(
         val pbGen = playbackGenCounter.incrementAndGet()
         playbackJob?.cancel()
         pauseAndFlushActiveTrack()
-        _isPlayingAudio.value = false
 
         val sanitizedTexts = rawSentences.map { textSanitizer(it).trim() }
         val speakableEntries = buildSpeakableEntries(sanitizedTexts)
@@ -540,7 +536,6 @@ class VieNeuAudiobookPlayer(
         playbackJob?.cancel()
         playbackJob = null
         pauseAndFlushActiveTrack()
-        _isPlayingAudio.value = false
         _cacheState.update { it.copy(isBuffering = false) }
 
         val prod = currentProducer
@@ -1058,7 +1053,6 @@ class VieNeuAudiobookPlayer(
             }
             track = createdTrack
             createdTrack.play()
-            _isPlayingAudio.value = true
 
             // 2. Real-time AudioTrack.playbackHeadPosition tracker for exact sentence & word sync
             trackerJob = controllerScope.launch(Dispatchers.Default) {
@@ -1177,7 +1171,6 @@ class VieNeuAudiobookPlayer(
             }
         } finally {
             trackerJob?.cancel()
-            _isPlayingAudio.value = false
             _cacheState.update { it.copy(isBuffering = false) }
             synchronized(trackLock) {
                 if (activeTrack === track) activeTrack = null

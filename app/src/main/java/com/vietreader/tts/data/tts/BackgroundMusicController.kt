@@ -382,15 +382,6 @@ class BackgroundMusicController(private val context: Context) {
         }
     }
 
-    fun pause() {
-        synchronized(playerLock) {
-            prepareGeneration++
-            desiredShouldPlay = false
-            mainHandler.removeCallbacksAndMessages(null)
-            pauseInternal()
-        }
-    }
-
     fun release() {
         synchronized(playerLock) {
             prepareGeneration++

@@ -234,7 +234,7 @@ object EpubAndTxtParser {
             parsed
         }
 
-        saveChaptersIndexCache(epubFile, opfData.chapters)
+        ChaptersIndexCache.save(epubFile, opfData.chapters)
 
         val firstChapter = opfData.chapters.firstOrNull() ?: BookChapter(
             number = 1,
@@ -573,10 +573,6 @@ object EpubAndTxtParser {
                 entryHref = href
             )
         }.toList()
-    }
-
-    private fun saveChaptersIndexCache(bookFile: File, chapters: List<BookChapter>) {
-        ChaptersIndexCache.save(bookFile, chapters)
     }
 
     private fun parseOpfAndToc(

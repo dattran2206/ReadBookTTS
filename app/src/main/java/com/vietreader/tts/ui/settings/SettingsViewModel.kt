@@ -256,8 +256,6 @@ class SettingsViewModel(
         }
     }
 
-    fun getBackupStats(): Triple<Int, Int, Int> = repository.getBackupStats()
-
     fun onTogglePlayPause() {
         repository.togglePlayPause()
     }

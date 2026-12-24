@@ -2575,13 +2575,6 @@ class BookRepositoryImpl : BookRepository {
         }
     }
 
-    override fun getBackupStats(): Triple<Int, Int, Int> {
-        val booksCount = _books.value.size
-        val bookmarksCount = _books.value.sumOf { it.bookmarks.size }
-        val rulesCount = _pronunciationRules.value.size
-        return Triple(booksCount, bookmarksCount, rulesCount)
-    }
-
     private fun buildBooksSnapshotForBackup(): List<Book> {
         val currentPb = _playbackState.value
         val booksSnapshot = _books.value

@@ -44,31 +44,26 @@ import com.vietreader.tts.ui.theme.PrimaryContainer
 import com.vietreader.tts.ui.theme.SurfaceContainerHigh
 
 enum class AppBottomTab(
-    val route: String,
     val label: String,
     val outlinedIcon: ImageVector,
     val filledIcon: ImageVector
 ) {
     LIBRARY(
-        route = "library",
         label = "Thư viện",
         outlinedIcon = Icons.Outlined.LocalLibrary,
         filledIcon = Icons.Filled.LocalLibrary
     ),
     AMBIENT_MUSIC(
-        route = "ambient_music",
         label = "Nhạc nền",
         outlinedIcon = Icons.Outlined.MusicNote,
         filledIcon = Icons.Filled.MusicNote
     ),
     VOICES(
-        route = "voices",
         label = "Giọng đọc",
         outlinedIcon = Icons.Outlined.RecordVoiceOver,
         filledIcon = Icons.Filled.RecordVoiceOver
     ),
     SETTINGS(
-        route = "settings",
         label = "Cài đặt",
         outlinedIcon = Icons.Outlined.Settings,
         filledIcon = Icons.Filled.Settings

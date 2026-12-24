@@ -53,7 +53,6 @@ import com.vietreader.tts.ui.theme.OnSurfaceVariant
 import com.vietreader.tts.ui.theme.OutlineVariant
 import com.vietreader.tts.ui.theme.Primary
 import com.vietreader.tts.ui.theme.PrimaryContainer
-import com.vietreader.tts.ui.theme.SurfaceContainer
 import com.vietreader.tts.ui.theme.SurfaceContainerHigh
 import com.vietreader.tts.ui.theme.SurfaceContainerLow
 import com.vietreader.tts.ui.theme.SurfaceContainerLowest

@@ -76,10 +76,6 @@ class PlaybackForegroundService : Service() {
         const val EXTRA_OPEN_READER = "extra_open_reader_from_notification"
         const val EXTRA_BOOK_ID = "extra_book_id_from_notification"
 
-        @Volatile
-        var isServiceRunning: Boolean = false
-            private set
-
         fun startOrUpdate(context: Context) {
             val appContext = context.applicationContext
             val intent = Intent(appContext, PlaybackForegroundService::class.java).apply {
@@ -91,22 +87,8 @@ class PlaybackForegroundService : Service() {
                 Log.w(TAG, "Could not start PlaybackForegroundService: ${e.message}")
             }
         }
-
-        fun stopService(context: Context) {
-            val appContext = context.applicationContext
-            runCatching {
-                appContext.stopService(Intent(appContext, PlaybackForegroundService::class.java))
-            }.onFailure { e ->
-                Log.w(TAG, "Failed stopping PlaybackForegroundService", e)
-            }
-        }
     }
 
-    inner class LocalBinder : Binder() {
-        fun getService(): PlaybackForegroundService = this@PlaybackForegroundService
-    }
-
-    private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val repository: BookRepository by lazy { BookRepositoryImpl.instance }
 
@@ -184,7 +166,6 @@ class PlaybackForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        isServiceRunning = true
         repository.initialize(applicationContext)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -194,7 +175,7 @@ class PlaybackForegroundService : Service() {
         observePlaybackState()
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -244,8 +225,7 @@ class PlaybackForegroundService : Service() {
                     state = state,
                     sleepMinutes = sleepMin,
                     sleepRemainingSec = sleepRemSec,
-                    coverBitmap = cachedCoverBitmap,
-                    forceUpdate = true
+                    coverBitmap = cachedCoverBitmap
                 )
             }
         }
@@ -258,7 +238,6 @@ class PlaybackForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        isServiceRunning = false
         idleShutdownJob?.cancel()
         idleShutdownJob = null
         demoteForegroundJob?.cancel()
@@ -351,8 +330,7 @@ class PlaybackForegroundService : Service() {
                         state = playback,
                         sleepMinutes = sleepMinutes,
                         sleepRemainingSec = sleepRemainingSec,
-                        coverBitmap = coverBitmap,
-                        forceUpdate = majorChange
+                        coverBitmap = coverBitmap
                     )
                 }
             }
@@ -522,8 +500,7 @@ class PlaybackForegroundService : Service() {
         state: PlaybackState,
         sleepMinutes: Int,
         sleepRemainingSec: Int,
-        coverBitmap: Bitmap?,
-        forceUpdate: Boolean
+        coverBitmap: Bitmap?
     ) {
         lastNotifiedBookId = state.bookId
         lastNotifiedChapter = state.chapterTitle
@@ -556,7 +533,7 @@ class PlaybackForegroundService : Service() {
                 Log.w(TAG, "Failed to promote foreground service: ${e.message}", e)
                 notificationManager?.notify(NOTIFICATION_ID, notification)
             }
-        } else if (isForegroundPromoted || forceUpdate || state.bookId.isNotBlank()) {
+        } else {
             if (state.isPlaying) {
                 demoteForegroundJob?.cancel()
                 demoteForegroundJob = null

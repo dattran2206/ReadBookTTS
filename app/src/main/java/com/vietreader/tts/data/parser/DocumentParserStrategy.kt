@@ -177,20 +177,9 @@ object DocumentParserRegistry {
         EpubParserStrategy
     )
 
-    private val strategiesByFormat: Map<BookFormat, DocumentParserStrategy> =
-        allStrategies.associateBy { it.format }
-
-    fun get(format: BookFormat): DocumentParserStrategy =
-        strategiesByFormat[format] ?: EpubParserStrategy
-
     fun resolveByExtension(extension: String): DocumentParserStrategy {
         val norm = extension.lowercase(Locale.ROOT).trimStart('.')
         return allStrategies.firstOrNull { it.fileExtension == norm } ?: EpubParserStrategy
-    }
-
-    fun resolveByFileName(fileName: String): DocumentParserStrategy {
-        val ext = fileName.substringAfterLast('.', "")
-        return resolveByExtension(ext)
     }
 
     fun resolveForImport(

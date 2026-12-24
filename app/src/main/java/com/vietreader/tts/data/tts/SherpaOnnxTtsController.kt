@@ -195,8 +195,6 @@ class SherpaOnnxTtsController(
     @Volatile
     private var queuedPrefetchVoiceId: String = ""
     @Volatile
-    private var queuedPrefetchSpeed: Float = 1.0f
-    @Volatile
     private var activeAudioTrack: AudioTrack? = null
     private var reusableTrack: AudioTrack? = null
     private var reusableTrackSampleRate: Int = 0
@@ -209,9 +207,6 @@ class SherpaOnnxTtsController(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
-
-    val isAnySpeaking: Boolean
-        get() = _isSpeaking.value || vieNeuAudiobookPlayer.isPlayingAudio.value
 
     var onSentenceStart: ((Int) -> Unit)? = null
     var onSentenceDone: ((Int) -> Unit)? = null
@@ -611,7 +606,6 @@ class SherpaOnnxTtsController(
 
         queuedPrefetchTargets = targets
         queuedPrefetchVoiceId = voiceId
-        queuedPrefetchSpeed = speed
 
         val targetKeys = HashSet<String>(targets.size * 2)
         var firstUncachedKey: String? = null
@@ -763,22 +757,6 @@ class SherpaOnnxTtsController(
                 activePrefetchKey = null
             }
         }
-    }
-
-    /**
-     * Convenience wrapper to prefetch a single upcoming sentence.
-     */
-    fun prefetchSentence(
-        sentenceIndex: Int,
-        rawText: String,
-        voiceId: String,
-        speed: Float
-    ) {
-        prefetchSentences(
-            targets = listOf(PrefetchTarget(sentenceIndex, rawText)),
-            voiceId = voiceId,
-            speed = speed
-        )
     }
 
     private suspend fun synthesizeInternal(

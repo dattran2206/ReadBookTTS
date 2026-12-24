@@ -62,7 +62,6 @@ fun LibraryRoute(
     viewModel: LibraryViewModel = viewModel(),
     onNavigateToNowPlaying: (String) -> Unit = {},
     onNavigateToBookDetail: (String) -> Unit = {},
-    onNavigateToAddBook: () -> Unit = {},
     onNavigateToTab: (AppBottomTab) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -99,7 +98,6 @@ fun LibraryRoute(
         onOpenFilterSheet = viewModel::onOpenFilterSheet,
         onDismissFilterSheet = viewModel::onDismissFilterSheet,
         onImportClick = {
-            onNavigateToAddBook()
             epubPickerLauncher.launch(
                 arrayOf("application/epub+zip", "text/plain", "application/pdf", "application/octet-stream")
             )
@@ -111,7 +109,6 @@ fun LibraryRoute(
         onDeleteBook = viewModel::onDeleteBook,
         onTogglePlayPause = viewModel::onTogglePlayPause,
         onMiniPlayerClick = {
-            viewModel.onMiniPlayerClick()
             uiState.playbackState?.bookId?.let(onNavigateToNowPlaying)
         },
         onTabSelected = { tab ->

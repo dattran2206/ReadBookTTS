@@ -1,7 +1,6 @@
 package com.vietreader.tts.data.tts.vieneu
 
 import java.text.Normalizer
-import kotlin.math.min
 
 /**
  * Pure-Kotlin Vietnamese–English G2P & pre-normalizer matching `pnnbao97/sea-g2p` (`src/g2p/mod.rs`).

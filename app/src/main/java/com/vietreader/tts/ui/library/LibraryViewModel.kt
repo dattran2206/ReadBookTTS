@@ -147,10 +147,6 @@ class LibraryViewModel(
         repository.togglePlayPause()
     }
 
-    fun onMiniPlayerClick() {
-        // Handled by navigation callback to ReaderScreen
-    }
-
     fun onTabSelected(tab: AppBottomTab) {
         if (tab == AppBottomTab.LIBRARY) {
             controlState.update { it.copy(selectedTab = tab) }

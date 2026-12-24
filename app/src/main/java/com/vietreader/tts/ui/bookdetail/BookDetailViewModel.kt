@@ -9,7 +9,6 @@ import com.vietreader.tts.domain.model.BookDetailTab
 import com.vietreader.tts.domain.model.ReaderMode
 import com.vietreader.tts.domain.model.VoiceCatalog
 import com.vietreader.tts.domain.model.VoiceInstallStatus
-import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceOption
 import com.vietreader.tts.domain.repository.BookRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,14 +47,10 @@ class BookDetailViewModel(
                     )
             }
             .ifEmpty { VoiceCatalog.defaultSystemVoiceItems }
-        val installedVoiceOptions = installedVoiceItems
-            .map { it.toVoiceOption() }
-            .ifEmpty { VoiceCatalog.defaultVoiceOptions }
 
         BookDetailUiState(
             book = book,
             selectedTab = ctrl.selectedTab,
-            voiceOptions = installedVoiceOptions,
             voiceItems = installedVoiceItems,
             isVoiceSheetVisible = ctrl.isVoiceSheetVisible
         )

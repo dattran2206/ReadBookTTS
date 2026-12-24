@@ -24,7 +24,6 @@ data class VoiceManagementUiState(
     val previewingVoiceId: String? = null,
     val usedStorageMb: Int = 100,
     val freeStorageLabel: String = "1.9 GB",
-    val storageUsageRatio: Float = 0.05f,
     val isTuningSheetVisible: Boolean = false,
     val tuningSettings: VoiceTuningSettings = VoiceTuningSettings(),
     val voicePendingDelete: VoiceItem? = null,

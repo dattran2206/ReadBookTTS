@@ -12,7 +12,7 @@ class GetLibraryBooksUseCase {
         sortOption: LibrarySortOption,
         searchQuery: String
     ): List<Book> {
-        val normalizedQuery = searchQuery.trim().lowercase()
+        val normalizedQuery = searchQuery.trim()
 
         val filtered = books.filter { book ->
             val matchesFilter = when (filter) {
@@ -24,9 +24,9 @@ class GetLibraryBooksUseCase {
             val matchesSearch = if (normalizedQuery.isEmpty()) {
                 true
             } else {
-                book.title.lowercase().contains(normalizedQuery) ||
-                    book.author.lowercase().contains(normalizedQuery) ||
-                    book.voiceName.lowercase().contains(normalizedQuery)
+                book.title.contains(normalizedQuery, ignoreCase = true) ||
+                    book.author.contains(normalizedQuery, ignoreCase = true) ||
+                    book.voiceName.contains(normalizedQuery, ignoreCase = true)
             }
             matchesFilter && matchesSearch
         }

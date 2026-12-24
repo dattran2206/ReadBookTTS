@@ -166,7 +166,6 @@ class VoiceManagementViewModel(
             previewingVoiceId = previewingVoiceId,
             usedStorageMb = usedMb,
             freeStorageLabel = "$readyCount/${voices.size} giọng sẵn sàng",
-            storageUsageRatio = (usedMb / 1000f).coerceIn(0f, 1f),
             isTuningSheetVisible = ctrl.isTuningSheetVisible,
             tuningSettings = tuningSettings,
             voicePendingDelete = ctrl.voicePendingDelete,

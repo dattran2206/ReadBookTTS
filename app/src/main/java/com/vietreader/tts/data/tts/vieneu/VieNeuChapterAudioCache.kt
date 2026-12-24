@@ -32,10 +32,14 @@ class VieNeuChapterAudioCache(
         private val FIR_TAPS = floatArrayOf(0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f)
 
         internal fun sha256Hex(input: String, length: Int): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(Charsets.UTF_8))
+            return sha256Hex(MessageDigest.getInstance("SHA-256"), input, length)
+        }
+
+        internal fun sha256Hex(digest: MessageDigest, input: String, length: Int): String {
+            digest.reset()
+            val bytes = digest.digest(input.toByteArray(Charsets.UTF_8))
             val sb = StringBuilder(length)
-            for (b in digest) {
+            for (b in bytes) {
                 val v = b.toInt() and 0xFF
                 sb.append(Character.forDigit(v ushr 4, 16))
                 if (sb.length >= length) break
@@ -47,6 +51,9 @@ class VieNeuChapterAudioCache(
     }
 
     private val cacheLock = Any()
+    private var cacheIndexInitialized = false
+    private var totalCacheBytes = 0L
+    private val dirSizeMap = HashMap<String, Long>()
 
     /**
      * Anti-aliasing 5-tap FIR low-pass filter followed by 2:1 decimation (48 kHz -> 24 kHz)
@@ -93,6 +100,7 @@ class VieNeuChapterAudioCache(
                 return false
             }
             val target = resolveSentenceFile(dir, sentenceIndex, sanitizedText) ?: return false
+            val prevTargetLen = if (target.isFile) target.length() else 0L
             val tmpFile = File(dir, "${target.name}.tmp")
             val wroteOk = try {
                 FileOutputStream(tmpFile).use { fos ->
@@ -113,6 +121,13 @@ class VieNeuChapterAudioCache(
                 false
             }
             if (!wroteOk) return false
+
+            ensureCacheIndexLocked()
+            val newTargetLen = bytes.size.toLong()
+            val sizeDelta = newTargetLen - prevTargetLen
+            val prevDirSize = dirSizeMap[dir.name] ?: 0L
+            dirSizeMap[dir.name] = (prevDirSize + sizeDelta).coerceAtLeast(0L)
+            totalCacheBytes = (totalCacheBytes + sizeDelta).coerceAtLeast(0L)
 
             val now = System.currentTimeMillis()
             dir.setLastModified(now)
@@ -205,15 +220,61 @@ class VieNeuChapterAudioCache(
         val dir = resolveChapterDir(bookId, chapterNumber, voiceId) ?: return 0
         if (!dir.isDirectory) return 0
         val existingNames = dir.list()?.toHashSet() ?: return 0
+        val digest = MessageDigest.getInstance("SHA-256")
         var count = 0
         for ((idx, sanitizedText) in speakableEntries) {
             if (idx < 0) continue
-            val expectedName = sentenceFileName(idx, sanitizedText)
+            val textHash = sha256Hex(digest, sanitizedText, 12)
+            val expectedName = "s_${idx}_${textHash}.pcm16"
             if (expectedName in existingNames) {
                 count++
             }
         }
         return count
+    }
+
+    /**
+     * Snapshots all cached sentence durations (in seconds) for a chapter in a single directory scan,
+     * avoiding O(N^2) per-sentence canonicalPath checks and repeated SHA-256 allocations.
+     */
+    fun snapshotChapterDurationsSec(
+        bookId: String,
+        chapterNumber: Int,
+        voiceId: String,
+        sanitizedTexts: List<String>,
+        speakableMask: BooleanArray
+    ): FloatArray {
+        val result = FloatArray(sanitizedTexts.size)
+        if (sanitizedTexts.isEmpty() || bookId.isBlank() || voiceId.isBlank()) return result
+        val dir = resolveChapterDir(bookId, chapterNumber, voiceId) ?: return result
+        if (!dir.isDirectory) return result
+        val files = dir.listFiles() ?: return result
+        if (files.isEmpty()) return result
+
+        val fileLengths = HashMap<String, Long>(files.size * 2)
+        for (f in files) {
+            if (f.isFile) {
+                val len = f.length()
+                if (len >= 2L) {
+                    fileLengths[f.name] = len
+                }
+            }
+        }
+        if (fileLengths.isEmpty()) return result
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        val count = min(sanitizedTexts.size, speakableMask.size)
+        for (idx in 0 until count) {
+            if (!speakableMask[idx]) continue
+            val textHash = sha256Hex(digest, sanitizedTexts[idx], 12)
+            val expectedName = "s_${idx}_${textHash}.pcm16"
+            val len = fileLengths[expectedName] ?: continue
+            val samples = len / 2L
+            if (samples > 0L) {
+                result[idx] = samples.toFloat() / CACHE_SAMPLE_RATE.toFloat()
+            }
+        }
+        return result
     }
 
     fun touchChapter(bookId: String, chapterNumber: Int, voiceId: String) {
@@ -231,8 +292,15 @@ class VieNeuChapterAudioCache(
             val children = cacheRootDir.listFiles() ?: return
             for (child in children) {
                 if (child.isDirectory && child.name.startsWith(prefix)) {
-                    runCatching { child.deleteRecursively() }
+                    val deleted = runCatching { child.deleteRecursively() }
                         .onFailure { e -> Log.w(TAG, "Failed deleting book cache dir ${child.name}: ${e.message}") }
+                        .getOrDefault(false)
+                    if (deleted && cacheIndexInitialized) {
+                        val removedSize = dirSizeMap.remove(child.name) ?: 0L
+                        totalCacheBytes = (totalCacheBytes - removedSize).coerceAtLeast(0L)
+                    } else if (!deleted) {
+                        cacheIndexInitialized = false
+                    }
                 }
             }
         }
@@ -240,10 +308,25 @@ class VieNeuChapterAudioCache(
 
     fun clearAll() {
         synchronized(cacheLock) {
-            val children = cacheRootDir.listFiles() ?: return
+            val children = cacheRootDir.listFiles() ?: run {
+                dirSizeMap.clear()
+                totalCacheBytes = 0L
+                cacheIndexInitialized = true
+                return
+            }
+            var allDeleted = true
             for (child in children) {
-                runCatching { child.deleteRecursively() }
+                val ok = runCatching { child.deleteRecursively() }
                     .onFailure { e -> Log.w(TAG, "Failed clearing cache entry ${child.name}: ${e.message}") }
+                    .getOrDefault(false)
+                if (!ok) allDeleted = false
+            }
+            if (allDeleted) {
+                dirSizeMap.clear()
+                totalCacheBytes = 0L
+                cacheIndexInitialized = true
+            } else {
+                cacheIndexInitialized = false
             }
         }
     }
@@ -251,7 +334,8 @@ class VieNeuChapterAudioCache(
     fun getTotalCacheSizeBytes(): Long {
         synchronized(cacheLock) {
             if (!cacheRootDir.isDirectory) return 0L
-            return directorySizeBytes(cacheRootDir)
+            ensureCacheIndexLocked()
+            return totalCacheBytes
         }
     }
 
@@ -417,33 +501,60 @@ class VieNeuChapterAudioCache(
                 val chapNum = name.removePrefix(bookPrefix).removeSuffix(voiceSuffix).toIntOrNull() ?: continue
                 if (chapNum < minKeepChapter) {
                     if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                        if (cacheIndexInitialized) {
+                            val removedSize = dirSizeMap.remove(name) ?: 0L
+                            totalCacheBytes = (totalCacheBytes - removedSize).coerceAtLeast(0L)
+                        }
                         Log.d(TAG, "Pruned VieNeu chapter $chapNum cache for policy=${policy.id}")
+                    } else {
+                        cacheIndexInitialized = false
                     }
                 }
             }
         }
     }
 
+    private fun ensureCacheIndexLocked() {
+        if (cacheIndexInitialized) return
+        dirSizeMap.clear()
+        var total = 0L
+        val children = cacheRootDir.listFiles()
+        if (children != null) {
+            for (child in children) {
+                if (child.isDirectory) {
+                    val size = directorySizeBytes(child)
+                    dirSizeMap[child.name] = size
+                    total += size
+                } else if (child.isFile) {
+                    total += child.length()
+                }
+            }
+        }
+        totalCacheBytes = total
+        cacheIndexInitialized = true
+    }
+
     private fun evictOldChaptersIfNeededLocked(protectedDir: File?) {
         if (maxCacheBytes <= 0L) return
-        val dirs = cacheRootDir.listFiles()?.filter { it.isDirectory } ?: return
-        val protectedCanonical = runCatching { protectedDir?.canonicalPath }.getOrNull()
-        val sizedDirs = ArrayList<Pair<File, Long>>(dirs.size)
-        var totalBytes = 0L
-        for (d in dirs) {
-            val size = directorySizeBytes(d)
-            sizedDirs.add(d to size)
-            totalBytes += size
-        }
-        if (totalBytes <= maxCacheBytes) return
+        ensureCacheIndexLocked()
+        if (totalCacheBytes <= maxCacheBytes) return
 
+        val protectedCanonical = runCatching { protectedDir?.canonicalPath }.getOrNull()
+        val sizedDirs = ArrayList<Pair<File, Long>>(dirSizeMap.size)
+        for ((dirName, size) in dirSizeMap) {
+            val dir = File(cacheRootDir, dirName)
+            if (dir.isDirectory) {
+                sizedDirs.add(dir to size)
+            }
+        }
         sizedDirs.sortBy { it.first.lastModified() }
         for ((dir, size) in sizedDirs) {
-            if (totalBytes <= maxCacheBytes) break
+            if (totalCacheBytes <= maxCacheBytes) break
             val dirCanonical = runCatching { dir.canonicalPath }.getOrNull()
             if (protectedCanonical != null && dirCanonical == protectedCanonical) continue
             if (runCatching { dir.deleteRecursively() }.getOrDefault(false)) {
-                totalBytes -= size
+                dirSizeMap.remove(dir.name)
+                totalCacheBytes = (totalCacheBytes - size).coerceAtLeast(0L)
                 Log.d(TAG, "Evicted old VieNeu cache chapter dir ${dir.name} (${size / 1024} KB)")
             }
         }

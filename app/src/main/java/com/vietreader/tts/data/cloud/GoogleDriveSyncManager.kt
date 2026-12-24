@@ -56,6 +56,16 @@ class GoogleDriveSyncManager(private val context: Context) {
         private const val TEXT_READ_TIMEOUT_MS = 25_000
         private const val BINARY_READ_TIMEOUT_MS = 60_000
         private const val MAX_TEXT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+
+        fun parseDriveModifiedTimeMillis(raw: String?): Long? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return try {
+                java.time.Instant.parse(trimmed).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -147,33 +157,6 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
-    suspend fun uploadBackupToDrive(backupJson: String): Result<String> {
-        return withDriveToken { token ->
-            val existing = findBackupFiles(token)
-            val fileId = uploadJsonToAppData(
-                token = token,
-                fileName = BACKUP_FILENAME,
-                json = backupJson,
-                existingFileId = existing.firstOrNull()?.id
-            )
-            if (existing.size > 1) {
-                existing.drop(1).forEach { stale ->
-                    deleteFileBestEffort(token, stale.id)
-                }
-            }
-            fileId
-        }
-    }
-
-    suspend fun downloadBackupFromDrive(): Result<String> {
-        return withDriveToken { token ->
-            val files = findBackupFiles(token)
-            val target = files.firstOrNull()
-                ?: throw IllegalStateException("Không tìm thấy bản sao lưu nào trên Google Drive của tài khoản này.")
-            downloadTextFile(token, target.id)
-        }
-    }
-
     private fun fetchOAuthToken(account: android.accounts.Account): String {
         return GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
     }
@@ -245,6 +228,18 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun findBackupFiles(token: String): List<DriveFileMeta> {
         val query = "name = '$BACKUP_FILENAME' and trashed = false"
         return listAppDataFiles(token = token, query = query, maxPages = 2)
+    }
+
+    suspend fun fetchLatestBackupModifiedTimeMillis(): Result<Long?> {
+        if (getSignedInAccount() == null) {
+            return Result.success(null)
+        }
+        return withDriveToken { token ->
+            findBackupFiles(token)
+                .firstOrNull()
+                ?.modifiedTime
+                ?.let(::parseDriveModifiedTimeMillis)
+        }
     }
 
     fun uploadJsonToAppData(

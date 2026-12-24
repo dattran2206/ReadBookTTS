@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 
@@ -39,43 +41,58 @@ class ReaderViewModel(
 
     private val viewControls = MutableStateFlow(ReaderViewControls())
 
-    val uiState: StateFlow<ReaderUiState> = combine(
+    private val activeBookIdFlow = repository.playbackState
+        .map { it?.bookId }
+        .distinctUntilChanged()
+
+    private val currentBookFlow = combine(
         repository.books,
+        activeBookIdFlow
+    ) { books, bookId ->
+        if (bookId.isNullOrBlank()) null else books.find { it.id == bookId }
+    }.distinctUntilChanged()
+
+    private val readyVoicesFlow = repository.voiceItems
+        .map { voiceItems ->
+            val readyItems = voiceItems
+                .filter {
+                    it.isSelectablePrimaryVoice && (
+                        it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
+                            it.installStatus == VoiceInstallStatus.DOWNLOADED
+                        )
+                }
+                .ifEmpty { VoiceCatalog.defaultSystemVoiceItems }
+            val names = readyItems
+                .map { it.name }
+                .ifEmpty { VoiceCatalog.defaultAvailableVoiceNames }
+            readyItems to names
+        }
+
+    val uiState: StateFlow<ReaderUiState> = combine(
+        currentBookFlow,
         repository.playbackState,
         repository.appSettings,
         repository.sleepTimerMinutes,
         repository.sleepTimerRemainingSeconds,
         repository.readerMode,
-        repository.voiceItems,
+        readyVoicesFlow,
         viewControls,
         repository.chapterAudioCacheState
     ) { flows ->
-        @Suppress("UNCHECKED_CAST")
-        val books = flows[0] as List<Book>
+        val currentBook = flows[0] as Book?
         val playbackState = flows[1] as PlaybackState?
         val appSettings = flows[2] as AppSettings
         val sleepTimerMinutes = flows[3] as Int
         val sleepTimerRemainingSeconds = flows[4] as Int
         val readerMode = flows[5] as ReaderMode
         @Suppress("UNCHECKED_CAST")
-        val voiceItems = flows[6] as List<VoiceItem>
+        val voicesPair = flows[6] as Pair<List<VoiceItem>, List<String>>
         val controls = flows[7] as ReaderViewControls
         val chapterAudioCacheState = flows[8] as ChapterAudioCacheState
 
         val activePlayback = playbackState ?: PlaybackState.EMPTY
-        val currentBook = books.find { it.id == activePlayback.bookId }
         val sentences = currentBook?.sentences.orEmpty()
-        val readyVoiceItems = voiceItems
-            .filter {
-                it.isSelectablePrimaryVoice && (
-                    it.installStatus == VoiceInstallStatus.ACTIVE_DEFAULT ||
-                        it.installStatus == VoiceInstallStatus.DOWNLOADED
-                    )
-            }
-            .ifEmpty { VoiceCatalog.defaultSystemVoiceItems }
-        val availableVoices = readyVoiceItems
-            .map { it.name }
-            .ifEmpty { VoiceCatalog.defaultAvailableVoiceNames }
+        val (readyVoiceItems, availableVoices) = voicesPair
 
         ReaderUiState(
             playbackState = activePlayback,
@@ -240,10 +257,6 @@ class ReaderViewModel(
             autoScrollEnabled = currentSettings.autoScrollEnabled,
             stopAtEndOfChapter = stop
         )
-    }
-
-    fun onCycleSleepTimer() {
-        onOpenSleepTimerSheet()
     }
 
     fun onToggleAutoScroll() {

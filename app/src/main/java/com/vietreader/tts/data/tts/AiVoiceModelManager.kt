@@ -24,7 +24,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
-import kotlin.math.roundToInt
 
 /**
  * Manages storage, extraction of shared `espeak-ng-data` + `tokens.txt`, real HTTP downloading
@@ -47,7 +46,6 @@ class AiVoiceModelManager(private val context: Context) {
         private const val MAX_ARCHIVE_EXTRACT_BYTES = 500_000_000L
         private const val MAX_ESPEAK_EXTRACT_BYTES = 64L * 1024L * 1024L
         private const val MAX_MODEL_DOWNLOAD_BYTES = 500L * 1024L * 1024L
-        private const val LEGACY_SUPERTONIC_PACKAGE_ID = "supertonic_3_int8"
         private val patchLock = Any()
 
         internal fun buildSherpaMetadataBytes(entries: List<Pair<String, String>>): ByteArray {
@@ -218,25 +216,6 @@ class AiVoiceModelManager(private val context: Context) {
         return File(getVoiceDir(voiceId), MODEL_PART_FILE_NAME)
     }
 
-    /**
-     * Removes any leftover Supertonic 3 files from earlier test builds so device storage is reclaimed.
-     */
-    fun cleanupLegacySupertonicPackage() {
-        runCatching {
-            val dir = File(baseDir, LEGACY_SUPERTONIC_PACKAGE_ID)
-            val partFile = File(baseDir, "$LEGACY_SUPERTONIC_PACKAGE_ID.tar.bz2.part")
-            val tmpDir = File(baseDir, "$LEGACY_SUPERTONIC_PACKAGE_ID.tmp")
-            if (partFile.exists()) partFile.delete()
-            if (tmpDir.exists()) tmpDir.deleteRecursively()
-            if (dir.exists()) {
-                dir.deleteRecursively()
-                Log.i(TAG, "Cleaned up legacy Supertonic 3 package directory")
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "Failed cleaning legacy Supertonic package: ${e.message}")
-        }
-    }
-
     fun getKittenFiles(packageId: String): KittenModelFiles? {
         return getKittenFilesInDir(File(baseDir, packageId))
     }
@@ -403,26 +382,6 @@ class AiVoiceModelManager(private val context: Context) {
             .filter { isModelInstalled(it.id, it.expectedMinBytes) }
             .map { it.id }
             .toSet()
-    }
-
-    fun getTotalDownloadedSizeMb(): Int {
-        var totalBytes = 0L
-        for (item in VoiceCatalog.defaultAiVoiceItems.distinctBy { it.storageKey }) {
-            if (item.engineType == AiVoiceEngineType.KITTEN_EN ||
-                item.engineType == AiVoiceEngineType.VIENEU_V3_TURBO
-            ) {
-                val pkgDir = File(baseDir, item.storageKey)
-                if (pkgDir.exists() && pkgDir.isDirectory) {
-                    totalBytes += pkgDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                }
-            } else {
-                val file = getModelFile(item.id)
-                if (file.exists()) {
-                    totalBytes += file.length()
-                }
-            }
-        }
-        return (totalBytes / (1024.0 * 1024.0)).roundToInt()
     }
 
     /**
@@ -878,7 +837,7 @@ class AiVoiceModelManager(private val context: Context) {
                                 continue
                             }
 
-                            // Strip top-level archive folder (e.g., sherpa-onnx-supertonic-3-tts-int8-.../)
+                            // Strip top-level archive folder (e.g., kitten-tts-.../)
                             val relPath = if (segments.size > 1) {
                                 segments.drop(1).joinToString(File.separator)
                             } else {

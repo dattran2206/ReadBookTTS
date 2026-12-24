@@ -1,12 +1,10 @@
 package com.vietreader.tts.data.tts.vieneu
 
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.PlaybackParams
-import android.os.Build
 import android.os.Process
 import android.util.Log
+import com.vietreader.tts.data.tts.AudioTrackFactory
 import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.text.TextWordSpan
 import com.vietreader.tts.domain.text.VietnameseTextSegmenter
@@ -47,7 +45,8 @@ class VieNeuAudiobookPlayer(
     private val textSanitizer: (String) -> String,
     private val getSentencePauseMs: () -> Long,
     private val shouldPrewarmNextChapter: () -> Boolean = { false },
-    private val loadNextChapterSentences: (suspend (bookId: String, nextChapterNumber: Int) -> List<String>?)? = null
+    private val loadNextChapterSentences: (suspend (bookId: String, nextChapterNumber: Int) -> List<String>?)? = null,
+    private val getThermalStatus: () -> Int = { 0 }
 ) {
 
     companion object {
@@ -57,8 +56,10 @@ class VieNeuAudiobookPlayer(
         private const val NON_SPEAKABLE_GAP_SAMPLES = 7_200 // 300ms @ 24 kHz
         private const val END_DRAIN_SILENCE_SAMPLES = 2_880 // 120ms @ 24 kHz
         private const val HEAD_POLL_INTERVAL_MS = 30L
-        private const val BASE_BUFFER_SEC = 8.0f
-        private const val MAX_BUFFER_SEC = 20.0f
+        private const val BASE_BUFFER_SEC = 10.0f
+        private const val MAX_BUFFER_SEC = 22.0f
+        private const val SLIDING_HIGH_WATERMARK_SEC = 35.0f
+        private const val SLIDING_LOW_WATERMARK_SEC = 22.0f
         private const val NEXT_CHAPTER_PREWARM_MIN_SEC = 16.0f
         private const val NEXT_CHAPTER_PREWARM_MAX_SENTENCES = 6
         private const val TRACK_LOW_WATER_FRAMES = (SAMPLE_RATE * 0.25f).toLong()
@@ -81,8 +82,46 @@ class VieNeuAudiobookPlayer(
         @Volatile var explicitPreRender: Boolean,
         @Volatile var startIndex: Int,
         @Volatile var isRunning: Boolean = true,
-        val failedIndices: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
-    )
+        val failedIndices: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap()),
+        val cachedDurationsSec: FloatArray = FloatArray(sanitizedTexts.size)
+    ) {
+        private val durationLock = Any()
+
+        fun seedDurations(snapshot: FloatArray) {
+            synchronized(durationLock) {
+                val limit = min(cachedDurationsSec.size, snapshot.size)
+                snapshot.copyInto(cachedDurationsSec, destinationOffset = 0, startIndex = 0, endIndex = limit)
+            }
+        }
+
+        fun getCachedDuration(index: Int): Float {
+            if (index !in cachedDurationsSec.indices) return 0f
+            return synchronized(durationLock) { cachedDurationsSec[index] }
+        }
+
+        fun setCachedDuration(index: Int, durationSec: Float) {
+            if (index !in cachedDurationsSec.indices) return
+            synchronized(durationLock) {
+                cachedDurationsSec[index] = durationSec
+            }
+        }
+
+        fun sumCachedDurationAhead(fromIndex: Int, upToIndexExclusive: Int): Float {
+            val start = fromIndex.coerceIn(0, sanitizedTexts.size)
+            val end = upToIndexExclusive.coerceIn(start, sanitizedTexts.size)
+            var total = 0f
+            synchronized(durationLock) {
+                for (i in start until end) {
+                    if (!speakableMask[i]) continue
+                    val dur = cachedDurationsSec[i]
+                    if (dur > 0f) {
+                        total += dur
+                    }
+                }
+            }
+            return total
+        }
+    }
 
     private data class TimelineEntry(
         val sentenceIndex: Int,
@@ -96,9 +135,6 @@ class VieNeuAudiobookPlayer(
     private val _cacheState = MutableStateFlow(ChapterAudioCacheState())
     val cacheState: StateFlow<ChapterAudioCacheState> = _cacheState.asStateFlow()
 
-    private val _isPlayingAudio = MutableStateFlow(false)
-    val isPlayingAudio: StateFlow<Boolean> = _isPlayingAudio.asStateFlow()
-
     var onSentenceActive: ((Int) -> Unit)? = null
     var onWordRange: ((sentenceIndex: Int, start: Int, end: Int) -> Unit)? = null
     var onChapterCompleted: (() -> Unit)? = null
@@ -107,6 +143,10 @@ class VieNeuAudiobookPlayer(
     private val playbackGenCounter = AtomicLong(0L)
     private val producerGenCounter = AtomicLong(0L)
     private val cacheVersionFlow = MutableStateFlow(0L)
+    private val producerWakeFlow = MutableStateFlow(0L)
+
+    @Volatile
+    private var activePlaybackSentenceIndex: Int = 0
 
     private val trackLock = Any()
     private val timelineLock = Any()
@@ -188,13 +228,14 @@ class VieNeuAudiobookPlayer(
             return
         }
         val clampedStart = startSentenceIndex.coerceIn(0, rawSentences.lastIndex)
+        activePlaybackSentenceIndex = clampedStart
+        producerWakeFlow.update { it + 1L }
         currentSpeed = speed.coerceIn(0.5f, 2.5f)
         currentPitch = pitch.coerceIn(0.6f, 1.6f)
 
         val pbGen = playbackGenCounter.incrementAndGet()
         playbackJob?.cancel()
         pauseAndFlushActiveTrack()
-        _isPlayingAudio.value = false
 
         val sanitizedTexts = rawSentences.map { textSanitizer(it).trim() }
         val speakableEntries = buildSpeakableEntries(sanitizedTexts)
@@ -295,6 +336,15 @@ class VieNeuAudiobookPlayer(
             startIndex = clampedStart,
             isRunning = true
         )
+        state.seedDurations(
+            cache.snapshotChapterDurationsSec(
+                bookId = bookId,
+                chapterNumber = startChapterNumber,
+                voiceId = voiceId,
+                sanitizedTexts = firstSanitized,
+                speakableMask = firstMask
+            )
+        )
         currentProducer = state
 
         val initialCachedFirst = cache.countCachedSentences(bookId, startChapterNumber, voiceId, firstEntries)
@@ -387,6 +437,10 @@ class VieNeuAudiobookPlayer(
                                 pcm48k = pcm48
                             )
                             if (wrote) {
+                                if (offset == 0) {
+                                    val durSec = ((pcm48.size + 1) / 2).toFloat() / SAMPLE_RATE.toFloat()
+                                    state.setCachedDuration(idx, durSec)
+                                }
                                 cachedCount = min(cachedCount + 1, totalSpeakable)
                                 if (chapNum !in chapSet) {
                                     chapSet = chapSet + chapNum
@@ -409,6 +463,7 @@ class VieNeuAudiobookPlayer(
                             } else cur
                         }
                         cacheVersionFlow.update { it + 1L }
+                        applyThermalCooldown(isExplicitPreRender = true, bufferedAheadSec = 0f)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -466,13 +521,12 @@ class VieNeuAudiobookPlayer(
         synchronized(trackLock) {
             val track = activeTrack ?: return
             if (track.state == AudioTrack.STATE_INITIALIZED) {
-                runCatching {
-                    track.playbackParams = PlaybackParams()
-                        .setPitch(clampedPitch)
-                        .setSpeed(clampedSpeed)
-                }.onFailure { err ->
-                    Log.w(TAG, "Failed updating live AudioTrack PlaybackParams: ${err.message}")
-                }
+                AudioTrackFactory.applySpeedAndPitch(
+                    track = track,
+                    speed = clampedSpeed,
+                    pitch = clampedPitch,
+                    tag = TAG
+                )
             }
         }
     }
@@ -482,7 +536,6 @@ class VieNeuAudiobookPlayer(
         playbackJob?.cancel()
         playbackJob = null
         pauseAndFlushActiveTrack()
-        _isPlayingAudio.value = false
         _cacheState.update { it.copy(isBuffering = false) }
 
         val prod = currentProducer
@@ -528,6 +581,7 @@ class VieNeuAudiobookPlayer(
         if (existing != null && existing.isRunning && existing.key == key && producerJob?.isActive == true) {
             if (explicitPreRender && !existing.explicitPreRender) {
                 existing.explicitPreRender = true
+                producerWakeFlow.update { it + 1L }
                 _cacheState.update { it.copy(isPreRendering = true) }
             }
             return existing
@@ -536,6 +590,7 @@ class VieNeuAudiobookPlayer(
         val gen = producerGenCounter.incrementAndGet()
         producerJob?.cancel()
         existing?.isRunning = false
+        producerWakeFlow.update { it + 1L }
 
         val speakableMask = BooleanArray(sanitizedTexts.size) { idx ->
             isSpeakable(sanitizedTexts[idx])
@@ -549,6 +604,15 @@ class VieNeuAudiobookPlayer(
             explicitPreRender = explicitPreRender,
             startIndex = startIndex,
             isRunning = true
+        )
+        state.seedDurations(
+            cache.snapshotChapterDurationsSec(
+                bookId = bookId,
+                chapterNumber = chapterNumber,
+                voiceId = voiceId,
+                sanitizedTexts = sanitizedTexts,
+                speakableMask = speakableMask
+            )
         )
         currentProducer = state
 
@@ -581,7 +645,34 @@ class VieNeuAudiobookPlayer(
                     suspend fun synthesizeSentenceAt(idx: Int) {
                         if (producerGenCounter.get() != gen || !state.speakableMask[idx]) return
                         val sanitized = state.sanitizedTexts[idx]
-                        if (cache.hasSentence(bookId, chapterNumber, voiceId, idx, sanitized)) return
+                        if (state.getCachedDuration(idx) > 0f &&
+                            cache.hasSentence(bookId, chapterNumber, voiceId, idx, sanitized)
+                        ) return
+
+                        // Sliding Buffer Window: during normal playback, pause synthesis at 0% CPU once
+                        // >= 35s is buffered ahead of listener, resuming when buffer drops below 22s.
+                        if (!state.explicitPreRender) {
+                            while (producerGenCounter.get() == gen && !state.explicitPreRender) {
+                                val aheadSec = computeBufferedAheadSec(
+                                    state = state,
+                                    fromIndex = activePlaybackSentenceIndex.coerceAtLeast(state.startIndex),
+                                    upToIndexExclusive = idx
+                                )
+                                if (aheadSec < SLIDING_HIGH_WATERMARK_SEC) break
+                                val wakeVer = producerWakeFlow.value
+                                producerWakeFlow.first {
+                                    it != wakeVer ||
+                                        producerGenCounter.get() != gen ||
+                                        state.explicitPreRender ||
+                                        computeBufferedAheadSec(
+                                            state = state,
+                                            fromIndex = activePlaybackSentenceIndex.coerceAtLeast(state.startIndex),
+                                            upToIndexExclusive = idx
+                                        ) < SLIDING_LOW_WATERMARK_SEC
+                                }
+                            }
+                        }
+                        if (producerGenCounter.get() != gen) return
 
                         val pcm48 = try {
                             synthesize48k(voiceId, sanitized) {
@@ -605,6 +696,8 @@ class VieNeuAudiobookPlayer(
                                 pcm48k = pcm48
                             )
                             if (wrote) {
+                                val durSec = ((pcm48.size + 1) / 2).toFloat() / SAMPLE_RATE.toFloat()
+                                state.setCachedDuration(idx, durSec)
                                 cachedCount = min(cachedCount + 1, totalSpeakable)
                                 if (chapterNumber !in currentCachedChapters) {
                                     currentCachedChapters = currentCachedChapters + chapterNumber
@@ -624,6 +717,20 @@ class VieNeuAudiobookPlayer(
                             cachedChapters = currentCachedChapters
                         )
                         cacheVersionFlow.update { it + 1L }
+
+                        val aheadAfterSec = if (state.explicitPreRender) {
+                            0f
+                        } else {
+                            computeBufferedAheadSec(
+                                state = state,
+                                fromIndex = activePlaybackSentenceIndex.coerceAtLeast(state.startIndex),
+                                upToIndexExclusive = idx + 1
+                            )
+                        }
+                        applyThermalCooldown(
+                            isExplicitPreRender = state.explicitPreRender,
+                            bufferedAheadSec = aheadAfterSec
+                        )
                     }
 
                     // 1. Synthesize forward from playback startIndex..lastIndex
@@ -782,6 +889,7 @@ class VieNeuAudiobookPlayer(
                     pcm48k = pcm48
                 )
                 bufferedSec += pcm48.size.toFloat() / (SAMPLE_RATE * 2.0f)
+                applyThermalCooldown(isExplicitPreRender = true, bufferedAheadSec = 0f)
             } else {
                 return
             }
@@ -814,15 +922,23 @@ class VieNeuAudiobookPlayer(
             var hitFailed = false
             for (idx in fromSentenceIndex until sanitizedTexts.size) {
                 if (!speakableMask[idx]) continue
-                val sanitized = sanitizedTexts[idx]
-                if (cache.hasSentence(bookId, chapterNumber, voiceId, idx, sanitized)) {
-                    contiguousSec += cache.getSentenceDurationSeconds(
+                var durSec = producerState.getCachedDuration(idx)
+                if (durSec <= 0f) {
+                    val sanitized = sanitizedTexts[idx]
+                    val diskDur = cache.getSentenceDurationSeconds(
                         bookId = bookId,
                         chapterNumber = chapterNumber,
                         voiceId = voiceId,
                         sentenceIndex = idx,
                         sanitizedText = sanitized
-                    ).coerceAtLeast(0.25f)
+                    )
+                    if (diskDur > 0f) {
+                        producerState.setCachedDuration(idx, diskDur)
+                        durSec = diskDur
+                    }
+                }
+                if (durSec > 0f) {
+                    contiguousSec += durSec.coerceAtLeast(0.25f)
                     if (contiguousSec >= requiredSec) {
                         return true
                     }
@@ -864,41 +980,20 @@ class VieNeuAudiobookPlayer(
         ).coerceAtLeast(SAMPLE_RATE)
         val bufferBytes = max(minBufBytes * 4, SAMPLE_RATE * 2 * 2) // >= 2s of 16-bit PCM
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(bufferBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        val track = AudioTrackFactory.createSpeechTrack(
+            sampleRate = SAMPLE_RATE,
+            encoding = AudioFormat.ENCODING_PCM_16BIT,
+            bufferSizeBytes = bufferBytes,
+            tag = TAG
+        )
 
         if (kotlin.math.abs(speed - 1.0f) > 0.03f || kotlin.math.abs(pitch - 1.0f) > 0.03f) {
-            runCatching {
-                track.playbackParams = PlaybackParams()
-                    .setPitch(pitch)
-                    .setSpeed(speed)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed setting AudioTrack PlaybackParams(speed=$speed, pitch=$pitch): ${err.message}")
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                val threshold = (SAMPLE_RATE * 0.08f).toInt().coerceIn(512, track.bufferSizeInFrames)
-                track.startThresholdInFrames = threshold
-            }.onFailure { err ->
-                Log.w(TAG, "Failed setting startThresholdInFrames: ${err.message}")
-            }
+            AudioTrackFactory.applySpeedAndPitch(
+                track = track,
+                speed = speed,
+                pitch = pitch,
+                tag = TAG
+            )
         }
         return track
     }
@@ -958,7 +1053,6 @@ class VieNeuAudiobookPlayer(
             }
             track = createdTrack
             createdTrack.play()
-            _isPlayingAudio.value = true
 
             // 2. Real-time AudioTrack.playbackHeadPosition tracker for exact sentence & word sync
             trackerJob = controllerScope.launch(Dispatchers.Default) {
@@ -1077,7 +1171,6 @@ class VieNeuAudiobookPlayer(
             }
         } finally {
             trackerJob?.cancel()
-            _isPlayingAudio.value = false
             _cacheState.update { it.copy(isBuffering = false) }
             synchronized(trackLock) {
                 if (activeTrack === track) activeTrack = null
@@ -1202,6 +1295,8 @@ class VieNeuAudiobookPlayer(
                 if (active.sentenceIndex != lastReportedSentence) {
                     lastReportedSentence = active.sentenceIndex
                     lastReportedWord = -1
+                    activePlaybackSentenceIndex = active.sentenceIndex
+                    producerWakeFlow.update { it + 1L }
                     onSentenceActive?.invoke(active.sentenceIndex)
                 }
                 val spans = active.wordSpans
@@ -1283,6 +1378,38 @@ class VieNeuAudiobookPlayer(
             if (safePlaybackHead(track, fallback = finalTargetFrames) >= finalTargetFrames) break
             delay(20L)
             waitedMs += 20L
+        }
+    }
+
+    private fun computeBufferedAheadSec(
+        state: ProducerState,
+        fromIndex: Int,
+        upToIndexExclusive: Int
+    ): Float {
+        return state.sumCachedDurationAhead(fromIndex, upToIndexExclusive)
+    }
+
+    private suspend fun applyThermalCooldown(
+        isExplicitPreRender: Boolean,
+        bufferedAheadSec: Float
+    ) {
+        val thermal = getThermalStatus()
+        val cooldownMs = if (isExplicitPreRender) {
+            when {
+                thermal >= 3 -> 1_200L
+                thermal >= 2 -> 500L
+                else -> 120L
+            }
+        } else {
+            when {
+                thermal >= 3 && bufferedAheadSec >= 8.0f -> 1_200L
+                thermal >= 2 && bufferedAheadSec >= 8.0f -> 500L
+                bufferedAheadSec >= 18.0f -> 300L
+                else -> 0L
+            }
+        }
+        if (cooldownMs > 0L) {
+            delay(cooldownMs)
         }
     }
 

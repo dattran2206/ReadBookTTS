@@ -42,6 +42,9 @@ object EpubAndTxtParser {
         RegexOption.IGNORE_CASE
     )
     private val DURATION_LABEL_REGEX = Regex("^\\d+(?::\\d{2}){1,2}$")
+    private val UNSAFE_FILENAME_CHARS_REGEX = Regex("[/\\\\:*?\"<>|\\x00-\\x1F]")
+    private val MULTI_DOT_REGEX = Regex("\\.{2,}")
+    private val NON_ALNUM_EXT_REGEX = Regex("[^a-zA-Z0-9]")
     private const val MAX_EPUB_COVER_BYTES = 10L * 1024L * 1024L
     private const val MAX_EPUB_TEXT_ENTRY_BYTES = 5L * 1024L * 1024L
 
@@ -102,13 +105,13 @@ object EpubAndTxtParser {
         val base = rawName.substringBeforeLast('.')
         val ext = rawName.substringAfterLast('.', "")
         val safeBase = base
-            .replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1F]"), "_")
-            .replace(Regex("\\.{2,}"), "_")
+            .replace(UNSAFE_FILENAME_CHARS_REGEX, "_")
+            .replace(MULTI_DOT_REGEX, "_")
             .trim()
             .take(100)
             .ifBlank { "book_${System.currentTimeMillis()}" }
         val safeExt = ext
-            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .replace(NON_ALNUM_EXT_REGEX, "")
             .lowercase(Locale.ROOT)
             .take(10)
         return if (safeExt.isNotEmpty()) "$safeBase.$safeExt" else safeBase
@@ -124,61 +127,59 @@ object EpubAndTxtParser {
         defaultVoiceName: String = "Giọng hệ thống 1",
         defaultVoiceRegion: String = "Ngoại tuyến"
     ): Result<Book> = runCatching {
-        val rawDisplayName = resolveDisplayName(context, uri) ?: "Sach_moi.epub"
+        val rawDisplayName = resolveDisplayName(context, uri) ?: "Sach_moi"
         val displayName = sanitizeFileName(rawDisplayName)
-        val lower = displayName.lowercase(Locale.ROOT)
-        val isTxt = lower.endsWith(".txt")
-        val isPdf = lower.endsWith(".pdf")
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
         val bookId = "book_${System.currentTimeMillis()}"
 
         val booksDir = File(context.filesDir, "books").apply { mkdirs() }
-        val extension = when {
-            isPdf -> "pdf"
-            isTxt -> "txt"
-            else -> "epub"
-        }
-        val destFile = File(booksDir, "$bookId.$extension")
+        val tmpImportFile = File(booksDir, "$bookId.import.tmp")
+        var destFile: File? = null
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmpImportFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: error("Không thể mở tệp sách từ bộ nhớ thiết bị")
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output, bufferSize = 32 * 1024)
+            if (!tmpImportFile.exists() || tmpImportFile.length() == 0L) {
+                error("Tệp sách trống hoặc không thể đọc dữ liệu")
             }
-        } ?: error("Không thể mở tệp sách từ bộ nhớ thiết bị")
 
-        when {
-            isPdf -> {
-                PdfBookParser.parsePdfFile(
-                    context = context,
-                    bookId = bookId,
-                    pdfFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
+            val header = ByteArray(16)
+            val headerRead = tmpImportFile.inputStream().use { it.read(header) }.coerceAtLeast(0)
+            val strategy = DocumentParserRegistry.resolveForImport(
+                displayName = displayName,
+                mimeType = mimeType,
+                headerBytes = header,
+                headerLength = headerRead
+            )
+
+            val resolvedDest = File(booksDir, "$bookId.${strategy.fileExtension}")
+            destFile = resolvedDest
+            if (!tmpImportFile.renameTo(resolvedDest)) {
+                tmpImportFile.copyTo(resolvedDest, overwrite = true)
+                tmpImportFile.delete()
             }
-            isTxt -> {
-                TxtBookParser.parseTxtFile(
-                    context = context,
-                    bookId = bookId,
-                    txtFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
+
+            strategy.parseLocalFile(
+                context = context,
+                bookId = bookId,
+                file = resolvedDest,
+                originalFileName = displayName,
+                defaultVoiceName = defaultVoiceName,
+                defaultVoiceRegion = defaultVoiceRegion
+            )
+        } catch (err: Exception) {
+            runCatching { tmpImportFile.delete() }
+            if (err !is kotlin.coroutines.cancellation.CancellationException) {
+                destFile?.let { runCatching { if (it.exists()) it.delete() } }
             }
-            else -> {
-                parseLocalEpubFile(
-                    context = context,
-                    bookId = bookId,
-                    epubFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
-            }
+            throw err
         }
     }.onFailure { err ->
         if (err is kotlin.coroutines.cancellation.CancellationException) throw err
+        Log.w(TAG, "Failed importing book from uri=$uri: ${err.message}", err)
     }
 
     /**
@@ -233,7 +234,7 @@ object EpubAndTxtParser {
             parsed
         }
 
-        saveChaptersIndexCache(epubFile, opfData.chapters)
+        ChaptersIndexCache.save(epubFile, opfData.chapters)
 
         val firstChapter = opfData.chapters.firstOrNull() ?: BookChapter(
             number = 1,
@@ -352,45 +353,13 @@ object EpubAndTxtParser {
         }
 
         var loadSucceeded = true
-        val result = if (file.extension.equals("pdf", ignoreCase = true)) {
-            PdfBookParser.loadPdfChapterSentences(file, entryHref, chapterTitle)
-        } else if (file.extension.equals("txt", ignoreCase = true)) {
-            TxtBookParser.loadTxtChapterSentences(file, entryHref, chapterTitle)
+        val strategy = DocumentParserRegistry.resolveByExtension(file.extension)
+        val result = if (strategy !== EpubParserStrategy) {
+            strategy.loadChapterSentences(file, entryHref, chapterTitle)
         } else {
-            try {
-                ZipFile(file).use { zip ->
-                    val segmentSpecs = entryHref.split(';').filter { it.isNotBlank() }
-                    val combinedHtml = StringBuilder()
-
-                    for (spec in segmentSpecs) {
-                        val filePart = spec.substringBefore('#')
-                        val anchorPart = spec.substringAfter('#', "")
-                        val startAnchor = anchorPart.substringBefore('~', "").takeIf { it.isNotBlank() }
-                        val endAnchor = anchorPart.substringAfter('~', "").takeIf { it.isNotBlank() }
-
-                        val entry = findZipEntryCompat(zip, filePart) ?: continue
-                        val rawHtml = BoundedInputStream(
-                            delegate = zip.getInputStream(entry),
-                            maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
-                            entryName = entry.name
-                        ).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        val slicedHtml = sliceHtmlByAnchors(rawHtml, startAnchor, endAnchor)
-                        combinedHtml.append(slicedHtml).append("\n")
-                    }
-
-                    if (combinedHtml.isEmpty()) {
-                        error("Không tìm thấy nội dung chương $entryHref")
-                    }
-
-                    VietnameseSentenceTokenizer.tokenizeHtmlChapter(combinedHtml.toString(), chapterTitle)
-                }
-            } catch (e: Exception) {
-                loadSucceeded = false
-                VietnameseSentenceTokenizer.tokenizePlainTextChapter(
-                    "Không thể đọc nội dung chương này (${e.message}).",
-                    chapterTitle
-                )
-            }
+            loadEpubOnlyChapterSentencesResult(file, entryHref, chapterTitle)
+                .also { if (!it.second) loadSucceeded = false }
+                .first
         }
 
         if (loadSucceeded) {
@@ -399,6 +368,65 @@ object EpubAndTxtParser {
             }
         }
         return result
+    }
+
+    internal fun loadEpubOnlyChapterSentences(
+        epubFile: File,
+        entryHref: String,
+        chapterTitle: String
+    ): Pair<List<TranscriptSentence>, Int> =
+        loadEpubOnlyChapterSentencesResult(epubFile, entryHref, chapterTitle).first
+
+    private fun loadEpubOnlyChapterSentencesResult(
+        epubFile: File,
+        entryHref: String,
+        chapterTitle: String
+    ): Pair<Pair<List<TranscriptSentence>, Int>, Boolean> {
+        return try {
+            val parsed = ZipFile(epubFile).use { zip ->
+                val segmentSpecs = entryHref.split(';').filter { it.isNotBlank() }
+                val combinedHtml = StringBuilder()
+
+                for (spec in segmentSpecs) {
+                    val filePart = spec.substringBefore('#')
+                    val anchorPart = spec.substringAfter('#', "")
+                    val startAnchor = anchorPart.substringBefore('~', "").takeIf { it.isNotBlank() }
+                    val endAnchor = anchorPart.substringAfter('~', "").takeIf { it.isNotBlank() }
+
+                    val entry = findZipEntryCompat(zip, filePart) ?: continue
+                    val rawHtml = BoundedInputStream(
+                        delegate = zip.getInputStream(entry),
+                        maxBytes = MAX_EPUB_TEXT_ENTRY_BYTES,
+                        entryName = entry.name
+                    ).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val slicedHtml = sliceHtmlByAnchors(rawHtml, startAnchor, endAnchor)
+                    combinedHtml.append(slicedHtml).append("\n")
+                }
+
+                if (combinedHtml.isEmpty()) {
+                    error("Không tìm thấy nội dung chương $entryHref")
+                }
+
+                VietnameseSentenceTokenizer.tokenizeHtmlChapter(combinedHtml.toString(), chapterTitle)
+            }
+            parsed to true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed loading EPUB chapter $entryHref from ${epubFile.name}: ${e.message}")
+            VietnameseSentenceTokenizer.tokenizePlainTextChapter(
+                "Không thể đọc nội dung chương này (${e.message}).",
+                chapterTitle
+            ) to false
+        }
+    }
+
+    internal fun extractEpubChapters(bookFile: File): List<BookChapter> {
+        return ZipFile(bookFile).use { zip ->
+            val opfEntryPath = findOpfPath(zip) ?: "metadata.opf"
+            val opfBaseDir = opfEntryPath.substringBeforeLast('/', "").let {
+                if (it.isEmpty()) "" else "$it/"
+            }
+            parseOpfAndToc(zip, opfEntryPath, opfBaseDir, bookFile.name).chapters
+        }
     }
 
     /**
@@ -473,37 +501,13 @@ object EpubAndTxtParser {
     }
 
     private fun rebuildChaptersIndexCache(bookFile: File) {
-        when {
-            bookFile.extension.equals("epub", true) -> {
-                runCatching {
-                    ZipFile(bookFile).use { zip ->
-                        val opfEntryPath = findOpfPath(zip) ?: "metadata.opf"
-                        val opfBaseDir = opfEntryPath.substringBeforeLast('/', "").let {
-                            if (it.isEmpty()) "" else "$it/"
-                        }
-                        val parsed = parseOpfAndToc(zip, opfEntryPath, opfBaseDir, bookFile.name)
-                        saveChaptersIndexCache(bookFile, parsed.chapters)
-                    }
-                }.onFailure { e ->
-                    Log.w(TAG, "Failed rebuilding EPUB chapters index cache for ${bookFile.name}", e)
-                }
-            }
-            bookFile.extension.equals("pdf", true) -> {
-                runCatching {
-                    val chapters = PdfBookParser.extractPdfChapters(bookFile)
-                    saveChaptersIndexCache(bookFile, chapters)
-                }.onFailure { e ->
-                    Log.w(TAG, "Failed rebuilding PDF chapters index cache for ${bookFile.name}", e)
-                }
-            }
-            bookFile.extension.equals("txt", true) -> {
-                runCatching {
-                    val chapters = TxtBookParser.extractTxtChapters(bookFile)
-                    saveChaptersIndexCache(bookFile, chapters)
-                }.onFailure { e ->
-                    Log.w(TAG, "Failed rebuilding TXT chapters index cache for ${bookFile.name}", e)
-                }
-            }
+        runCatching {
+            val chapters = DocumentParserRegistry
+                .resolveByExtension(bookFile.extension)
+                .extractChapters(bookFile)
+            ChaptersIndexCache.save(bookFile, chapters)
+        }.onFailure { e ->
+            Log.w(TAG, "Failed rebuilding ${bookFile.extension.uppercase()} chapters index cache for ${bookFile.name}", e)
         }
     }
 
@@ -571,34 +575,6 @@ object EpubAndTxtParser {
         }.toList()
     }
 
-    private fun saveChaptersIndexCache(bookFile: File, chapters: List<BookChapter>) {
-        val cacheFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx")
-        val tmpFile = File(bookFile.parentFile, "${bookFile.nameWithoutExtension}.chapters.v2.idx.tmp")
-        var moved = false
-        try {
-            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                for (ch in chapters) {
-                    val safeTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    val safeHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    writer.write("${ch.number}\t$safeHref\t$safeTitle\t${ch.durationLabel}\n")
-                }
-            }
-            if (tmpFile.renameTo(cacheFile)) {
-                moved = true
-            } else {
-                tmpFile.copyTo(cacheFile, overwrite = true)
-                moved = true
-            }
-        } catch (_: Exception) {
-        } finally {
-            if (!moved && tmpFile.exists()) {
-                tmpFile.delete()
-            } else if (tmpFile.exists()) {
-                tmpFile.delete()
-            }
-        }
-    }
-
     private fun parseOpfAndToc(
         zip: ZipFile,
         opfEntryPath: String,
@@ -629,24 +605,25 @@ object EpubAndTxtParser {
                 var event = parser.eventType
                 while (event != XmlPullParser.END_DOCUMENT) {
                     if (event == XmlPullParser.START_TAG) {
-                        val tagName = parser.name.lowercase()
+                        val tagName = parser.name.lowercase(Locale.ROOT)
+                        val localName = tagName.substringAfter(':')
                         when {
-                            tagName == "dc:title" || tagName.endsWith(":title") -> {
+                            tagName == "dc:title" || localName == "title" -> {
                                 val text = parser.nextText().trim()
                                 if (title.isBlank() && text.isNotBlank()) title = text
                             }
-                            tagName == "dc:creator" || tagName.endsWith(":creator") -> {
+                            tagName == "dc:creator" || localName == "creator" -> {
                                 val text = parser.nextText().trim()
                                 if (author.isBlank() && text.isNotBlank()) author = text
                             }
-                            tagName == "dc:description" || tagName.endsWith(":description") -> {
+                            tagName == "dc:description" || localName == "description" -> {
                                 val rawDesc = parser.nextText().trim()
                                 if (description.isBlank() && rawDesc.isNotBlank()) {
                                     description = cleanBookDescription(rawDesc)
                                 }
                             }
-                            tagName == "meta" -> {
-                                val metaName = parser.getAttributeValue(null, "name")?.lowercase()
+                            localName == "meta" -> {
+                                val metaName = parser.getAttributeValue(null, "name")?.lowercase(Locale.ROOT)
                                 val metaContent = parser.getAttributeValue(null, "content")?.trim()
                                 if (metaName == "cover" && !metaContent.isNullOrBlank()) {
                                     coverMetaId = metaContent
@@ -654,7 +631,7 @@ object EpubAndTxtParser {
                                     seriesGenre = metaContent
                                 }
                             }
-                            tagName == "item" -> {
+                            localName == "item" -> {
                                 val id = parser.getAttributeValue(null, "id")
                                 val href = parser.getAttributeValue(null, "href")
                                 val properties = parser.getAttributeValue(null, "properties") ?: ""
@@ -665,10 +642,10 @@ object EpubAndTxtParser {
                                     }
                                 }
                             }
-                            tagName == "spine" -> {
+                            localName == "spine" -> {
                                 tocItemId = parser.getAttributeValue(null, "toc")
                             }
-                            tagName == "itemref" -> {
+                            localName == "itemref" -> {
                                 val idref = parser.getAttributeValue(null, "idref")
                                 if (!idref.isNullOrBlank()) {
                                     spineIds.add(idref)
@@ -685,10 +662,21 @@ object EpubAndTxtParser {
             spineIds.mapNotNull { id ->
                 manifestHrefById[id]?.substringBefore('#')?.let { resolveZipPath(opfBaseDir, it) }
             }
-        } else {
+        } else if (manifestHrefById.isNotEmpty()) {
             manifestHrefById.values
                 .filter { it.endsWith(".html", true) || it.endsWith(".xhtml", true) || it.endsWith(".htm", true) }
                 .map { resolveZipPath(opfBaseDir, it.substringBefore('#')) }
+        } else {
+            // Fallback for non-standard EPUBs where OPF manifest couldn't be parsed: scan ZIP HTML entries
+            val htmlEntries = ArrayList<String>()
+            val zipEntries = zip.entries()
+            while (zipEntries.hasMoreElements()) {
+                val name = zipEntries.nextElement().name
+                if (name.endsWith(".html", true) || name.endsWith(".xhtml", true) || name.endsWith(".htm", true)) {
+                    htmlEntries.add(name)
+                }
+            }
+            htmlEntries.sorted()
         }
 
         val tocHref = tocItemId?.let { manifestHrefById[it] } ?: "toc.ncx"
@@ -859,9 +847,10 @@ object EpubAndTxtParser {
                 var event = parser.eventType
 
                 while (event != XmlPullParser.END_DOCUMENT) {
+                    val localName = parser.name?.lowercase(Locale.ROOT)?.substringAfter(':').orEmpty()
                     when (event) {
                         XmlPullParser.START_TAG -> {
-                            when (parser.name.lowercase()) {
+                            when (localName) {
                                 "navlabel" -> insideNavLabel = true
                                 "text" -> if (insideNavLabel) {
                                     currentLabel = parser.nextText().trim()
@@ -885,7 +874,7 @@ object EpubAndTxtParser {
                             }
                         }
                         XmlPullParser.END_TAG -> {
-                            if (parser.name.equals("navLabel", ignoreCase = true)) {
+                            if (localName == "navlabel") {
                                 insideNavLabel = false
                             }
                         }

@@ -24,9 +24,6 @@ class VieNeuPresetVoiceBank(private val context: Context) {
     )
 
     @Volatile
-    private var defaultKey: String? = null
-
-    @Volatile
     private var cachedVoice: PresetVoiceData? = null
 
     @Volatile
@@ -50,7 +47,6 @@ class VieNeuPresetVoiceBank(private val context: Context) {
         val jsonText = GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).use { it.readText() }
         val root = JSONObject(jsonText)
         val fallbackKey = root.optString("default_voice", "Hải Đăng")
-        defaultKey = fallbackKey
         val presets = root.getJSONObject("presets")
 
         val actualKey = if (presets.has(requestedKey)) requestedKey else fallbackKey

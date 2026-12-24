@@ -4,16 +4,19 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,11 +24,17 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -62,7 +71,6 @@ fun LibraryRoute(
     viewModel: LibraryViewModel = viewModel(),
     onNavigateToNowPlaying: (String) -> Unit = {},
     onNavigateToBookDetail: (String) -> Unit = {},
-    onNavigateToAddBook: () -> Unit = {},
     onNavigateToTab: (AppBottomTab) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -99,7 +107,6 @@ fun LibraryRoute(
         onOpenFilterSheet = viewModel::onOpenFilterSheet,
         onDismissFilterSheet = viewModel::onDismissFilterSheet,
         onImportClick = {
-            onNavigateToAddBook()
             epubPickerLauncher.launch(
                 arrayOf("application/epub+zip", "text/plain", "application/pdf", "application/octet-stream")
             )
@@ -109,9 +116,19 @@ fun LibraryRoute(
             onNavigateToBookDetail(bookId)
         },
         onDeleteBook = viewModel::onDeleteBook,
+        onAcceptCloudBackupSuggestion = {
+            viewModel.onAcceptCloudBackupSuggestion(
+                onSuccess = { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                },
+                onError = { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            )
+        },
+        onDismissCloudBackupSuggestion = viewModel::onDismissCloudBackupSuggestion,
         onTogglePlayPause = viewModel::onTogglePlayPause,
         onMiniPlayerClick = {
-            viewModel.onMiniPlayerClick()
             uiState.playbackState?.bookId?.let(onNavigateToNowPlaying)
         },
         onTabSelected = { tab ->
@@ -140,7 +157,9 @@ fun LibraryScreen(
     onMiniPlayerClick: () -> Unit,
     onTabSelected: (AppBottomTab) -> Unit,
     modifier: Modifier = Modifier,
-    onDeleteBook: (String) -> Unit = {}
+    onDeleteBook: (String) -> Unit = {},
+    onAcceptCloudBackupSuggestion: () -> Unit = {},
+    onDismissCloudBackupSuggestion: () -> Unit = {}
 ) {
     var bookPendingDelete by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf<com.vietreader.tts.domain.model.Book?>(null)
@@ -256,69 +275,92 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (uiState.displayedBooks.isEmpty()) {
-                EmptyLibraryPlaceholder(
-                    isLibraryCompletelyEmpty = uiState.allBooksCount == 0,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            } else {
-                when (uiState.viewMode) {
-                    LibraryViewMode.GRID -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 16.dp,
-                                bottom = 96.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            items(
-                                items = uiState.displayedBooks,
-                                key = { it.id }
-                            ) { book ->
-                                val isPlayingThisBook =
-                                    uiState.playbackState?.bookId == book.id &&
-                                        uiState.playbackState.isPlaying
+            Column(modifier = Modifier.fillMaxSize()) {
+                val backupSuggestion = uiState.newCloudBackupSuggestion
+                if (backupSuggestion != null || uiState.isCloudRestoring) {
+                    CloudBackupSuggestionBanner(
+                        formattedTimeLabel = backupSuggestion?.formattedTimeLabel.orEmpty(),
+                        isRestoring = uiState.isCloudRestoring,
+                        progressMessage = uiState.cloudRestoreProgressMessage,
+                        onSyncNowClick = onAcceptCloudBackupSuggestion,
+                        onDismissClick = onDismissCloudBackupSuggestion,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 12.dp)
+                    )
+                }
 
-                                BookCard(
-                                    book = book,
-                                    isCurrentlyPlaying = isPlayingThisBook,
-                                    onClick = { onBookClick(book.id) },
-                                    onLongClick = { bookPendingDelete = book }
-                                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (uiState.displayedBooks.isEmpty()) {
+                        EmptyLibraryPlaceholder(
+                            isLibraryCompletelyEmpty = uiState.allBooksCount == 0,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    } else {
+                        when (uiState.viewMode) {
+                            LibraryViewMode.GRID -> {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        start = 20.dp,
+                                        end = 20.dp,
+                                        top = 16.dp,
+                                        bottom = 96.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    items(
+                                        items = uiState.displayedBooks,
+                                        key = { it.id }
+                                    ) { book ->
+                                        val isPlayingThisBook =
+                                            uiState.playbackState?.bookId == book.id &&
+                                                uiState.playbackState.isPlaying
+
+                                        BookCard(
+                                            book = book,
+                                            isCurrentlyPlaying = isPlayingThisBook,
+                                            onClick = { onBookClick(book.id) },
+                                            onLongClick = { bookPendingDelete = book }
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
 
-                    LibraryViewMode.LIST -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 16.dp,
-                                bottom = 96.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(
-                                items = uiState.displayedBooks,
-                                key = { it.id }
-                            ) { book ->
-                                val isPlayingThisBook =
-                                    uiState.playbackState?.bookId == book.id &&
-                                        uiState.playbackState.isPlaying
+                            LibraryViewMode.LIST -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        start = 20.dp,
+                                        end = 20.dp,
+                                        top = 16.dp,
+                                        bottom = 96.dp
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(
+                                        items = uiState.displayedBooks,
+                                        key = { it.id }
+                                    ) { book ->
+                                        val isPlayingThisBook =
+                                            uiState.playbackState?.bookId == book.id &&
+                                                uiState.playbackState.isPlaying
 
-                                BookListItemCard(
-                                    book = book,
-                                    isCurrentlyPlaying = isPlayingThisBook,
-                                    onClick = { onBookClick(book.id) },
-                                    onLongClick = { bookPendingDelete = book }
-                                )
+                                        BookListItemCard(
+                                            book = book,
+                                            isCurrentlyPlaying = isPlayingThisBook,
+                                            onClick = { onBookClick(book.id) },
+                                            onLongClick = { bookPendingDelete = book }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -348,6 +390,93 @@ fun LibraryScreen(
                 onSortOptionSelected = onSortOptionSelected,
                 onDismiss = onDismissFilterSheet
             )
+        }
+    }
+}
+
+@Composable
+private fun CloudBackupSuggestionBanner(
+    formattedTimeLabel: String,
+    isRestoring: Boolean,
+    progressMessage: String,
+    onSyncNowClick: () -> Unit,
+    onDismissClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, Primary.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isRestoring) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudSync,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isRestoring) {
+                            "Đang đồng bộ từ Google Drive..."
+                        } else {
+                            "Có bản sao lưu mới trên Google Drive"
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = OnSurface
+                    )
+                    Text(
+                        text = if (isRestoring) {
+                            progressMessage.ifBlank { "Đang tải dữ liệu sao lưu..." }
+                        } else {
+                            "Cập nhật lúc $formattedTimeLabel"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismissClick,
+                    enabled = !isRestoring,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text("Để sau", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Button(
+                    onClick = onSyncNowClick,
+                    enabled = !isRestoring,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Primary)
+                ) {
+                    Text("Đồng bộ ngay", style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
     }
 }

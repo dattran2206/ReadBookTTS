@@ -1,7 +1,6 @@
 package com.vietreader.tts.data.tts.vieneu
 
 import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.util.Log
@@ -21,7 +20,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -73,6 +71,7 @@ class VieNeuV3TurboEngine(
         private const val BURST_MIN_MS = 30
 
         private val FRAME_MARKUP_RE = Regex("<\\|emotion_\\d+\\|>|</?en>")
+        private val WHITESPACE_RE = Regex("\\s+")
         private const val IPA_VOWELS = "aeiouyæɐɑɒɔəɘɛɜɤɯɵøœʉʊʌɪɨɚɝᵻᵿ"
 
         /**
@@ -150,7 +149,7 @@ class VieNeuV3TurboEngine(
             raw: String,
             maxChars: Int = MAX_CHUNK_CHARS
         ): List<Pair<String, Float>> {
-            val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+            val cleaned = raw.trim().replace(WHITESPACE_RE, " ")
             if (cleaned.isEmpty()) return emptyList()
 
             val rawSentences = cleaned.split(SENTENCE_BOUNDARY_RE)
@@ -895,14 +894,6 @@ class VieNeuV3TurboEngine(
                 }
                 if (eos) break
             }
-
-            if (frameBuffer.isNotEmpty() && !isCancelled()) {
-                val tCodec0 = System.nanoTime()
-                val decoded = codecSession.decodeStep(frameBuffer)
-                timings.codecNs += System.nanoTime() - tCodec0
-                frameBuffer.clear()
-                emitCleanChunk(decoded, isFinalOfChunk = true)
-            }
         } finally {
             backboneResult.close()
             codecSession.close()
@@ -1389,24 +1380,13 @@ class VieNeuV3TurboEngine(
             }
         }
 
-        val sampled = if (DEFAULT_TEMPERATURE <= 0.0f) {
-            var bestIdx = 0
-            var bestVal = logits[0]
-            for (v in 1 until V) {
-                if (logits[v] > bestVal) {
-                    bestVal = logits[v]
-                    bestIdx = v
-                }
-            }
-            bestIdx
-        } else {
-            val invTemp = 1.0f / DEFAULT_TEMPERATURE
-            for (v in 0 until V) {
-                logits[v] *= invTemp
-            }
+        val invTemp = 1.0f / DEFAULT_TEMPERATURE
+        for (v in 0 until V) {
+            logits[v] *= invTemp
+        }
 
-            // Select top-K indices without sorting all V elements
-            val k = DEFAULT_TOP_K.coerceIn(1, V)
+        // Select top-K indices without sorting all V elements
+        val k = DEFAULT_TOP_K.coerceIn(1, V)
             val topIndices = IntArray(k)
             val topValues = FloatArray(k)
             for (i in 0 until k) {
@@ -1478,11 +1458,9 @@ class VieNeuV3TurboEngine(
                     break
                 }
             }
-            picked
-        }
 
-        history.add(sampled)
-        return sampled
+        history.add(picked)
+        return picked
     }
 
     private inner class CodecStreamSession : Closeable {
@@ -1597,7 +1575,7 @@ class VieNeuV3TurboEngine(
     private fun syllableCount(phonemes: String): Int {
         val stripped = FRAME_MARKUP_RE.replace(phonemes, "")
         var total = 0
-        for (tok in stripped.split(Regex("\\s+"))) {
+        for (tok in stripped.split(WHITESPACE_RE)) {
             if (tok.isEmpty()) continue
             var groups = 0
             var inV = false

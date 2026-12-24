@@ -1,7 +1,6 @@
 package com.vietreader.tts.data.tts.vieneu
 
 import java.text.Normalizer
-import kotlin.math.min
 
 /**
  * Pure-Kotlin Vietnamese–English G2P & pre-normalizer matching `pnnbao97/sea-g2p` (`src/g2p/mod.rs`).
@@ -225,12 +224,6 @@ class SeaG2pPhonemizer(private val dict: SeaG2pDict) {
         val content: String,
         val phone: String?,
         val isExplicitEn: Boolean
-    )
-
-    private data class Path(
-        val cost: Int,
-        val lens: List<Int>,
-        val phones: List<String>
     )
 
     private val lock = Any()
@@ -491,22 +484,15 @@ class SeaG2pPhonemizer(private val dict: SeaG2pDict) {
 
         val junkCost = 4
         val n = word.length
-        val dp = arrayOfNulls<Path>(n + 1)
-        dp[0] = Path(cost = 0, lens = emptyList(), phones = emptyList())
-
-        fun better(a: Path, b: Path): Boolean {
-            if (a.cost != b.cost) return a.cost < b.cost
-            val minSize = min(a.lens.size, b.lens.size)
-            for (k in 0 until minSize) {
-                val x = a.lens[a.lens.size - 1 - k]
-                val y = b.lens[b.lens.size - 1 - k]
-                if (x != y) return x > y
-            }
-            return a.lens.size < b.lens.size
-        }
+        val bestCost = IntArray(n + 1) { Int.MAX_VALUE }
+        val prevIdx = IntArray(n + 1) { -1 }
+        val bestSegLen = IntArray(n + 1)
+        val bestPhone = arrayOfNulls<String>(n + 1)
+        bestCost[0] = 0
 
         for (i in 0 until n) {
-            val base = dp[i] ?: continue
+            val baseCost = bestCost[i]
+            if (baseCost == Int.MAX_VALUE) continue
             for (j in (i + 1)..n) {
                 val segment = word.substring(i, j)
                 val segLen = j - i
@@ -533,19 +519,30 @@ class SeaG2pPhonemizer(private val dict: SeaG2pDict) {
                 }
                 if (phone == null) continue
 
-                val cand = Path(
-                    cost = base.cost + cost,
-                    lens = base.lens + segLen,
-                    phones = base.phones + phone
-                )
-                val existing = dp[j]
-                if (existing == null || better(cand, existing)) {
-                    dp[j] = cand
+                val candCost = baseCost + cost
+                val existingCost = bestCost[j]
+                // Ties break by strictly longer final segment length (O(1)): if equal, prefix i == prevIdx[j] is identical.
+                if (candCost < existingCost || (candCost == existingCost && segLen > bestSegLen[j])) {
+                    bestCost[j] = candCost
+                    prevIdx[j] = i
+                    bestSegLen[j] = segLen
+                    bestPhone[j] = phone
                 }
             }
         }
 
-        val result = dp[n]?.phones?.joinToString(" ")
+        val result = if (bestCost[n] == Int.MAX_VALUE) {
+            null
+        } else {
+            val phonesRev = ArrayList<String>(n)
+            var cur = n
+            while (cur > 0) {
+                val p = bestPhone[cur] ?: break
+                phonesRev.add(p)
+                cur = prevIdx[cur]
+            }
+            phonesRev.asReversed().joinToString(" ")
+        }
         synchronized(lock) {
             segmentationCache[cacheKey] = result
         }

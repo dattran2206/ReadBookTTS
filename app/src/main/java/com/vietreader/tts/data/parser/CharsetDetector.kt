@@ -15,8 +15,6 @@ import java.nio.charset.StandardCharsets
  */
 object CharsetDetector {
 
-    private const val MAX_READ_TEXT_CHARS = 10_000_000
-
     /**
      * Detects the most appropriate [Charset] for a text file by inspecting BOM markers
      * and performing strict UTF-8 validity checks on a sample buffer without boundary truncation.
@@ -73,28 +71,6 @@ object CharsetDetector {
         }.getOrElse {
             StandardCharsets.ISO_8859_1
         }
-    }
-
-    /**
-     * Reads text from a file (bounded to [MAX_READ_TEXT_CHARS]), automatically detecting the encoding
-     * and stripping any leading BOM character.
-     */
-    fun readText(file: File): String {
-        val sb = StringBuilder()
-        openReader(file).use { reader ->
-            val buf = CharArray(8192)
-            while (sb.length < MAX_READ_TEXT_CHARS) {
-                val maxToRead = minOf(buf.size, MAX_READ_TEXT_CHARS - sb.length)
-                val read = reader.read(buf, 0, maxToRead)
-                if (read <= 0) break
-                sb.append(buf, 0, read)
-            }
-        }
-        var text = sb.toString()
-        if (text.startsWith("\uFEFF")) {
-            text = text.substring(1)
-        }
-        return text
     }
 
     /**

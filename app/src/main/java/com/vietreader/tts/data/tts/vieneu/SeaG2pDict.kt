@@ -4,7 +4,6 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
@@ -208,12 +207,6 @@ class SeaG2pDict(file: File) : Closeable {
             }
         }
         return null
-    }
-
-    fun hasEnglish(word: String): Boolean {
-        val merged = lookupMerged(word)
-        if (merged != null && merged.startsWith("<en>")) return true
-        return lookupCommon(word) != null
     }
 
     override fun close() {

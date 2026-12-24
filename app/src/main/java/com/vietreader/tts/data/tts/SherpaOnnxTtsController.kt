@@ -1,10 +1,9 @@
 package com.vietreader.tts.data.tts
 
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.PlaybackParams
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -47,7 +46,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * Offline Neural AI TTS Controller powered by `k2-fsa/sherpa-onnx` (Piper VITS `.onnx` models)
@@ -155,8 +153,8 @@ class SherpaOnnxTtsController(
 
     private val synthExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread({
-            // Keep ONNX synthesis on performance cores instead of letting Android EAS migrate to little cores
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+            // Keep ONNX synthesis prioritized cleanly even when screen turns off / app backgrounds
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             runnable.run()
         }, "SherpaOnnx-SynthThread").apply {
             priority = Thread.MAX_PRIORITY
@@ -197,8 +195,6 @@ class SherpaOnnxTtsController(
     @Volatile
     private var queuedPrefetchVoiceId: String = ""
     @Volatile
-    private var queuedPrefetchSpeed: Float = 1.0f
-    @Volatile
     private var activeAudioTrack: AudioTrack? = null
     private var reusableTrack: AudioTrack? = null
     private var reusableTrackSampleRate: Int = 0
@@ -212,9 +208,6 @@ class SherpaOnnxTtsController(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    val isAnySpeaking: Boolean
-        get() = _isSpeaking.value || vieNeuAudiobookPlayer.isPlayingAudio.value
-
     var onSentenceStart: ((Int) -> Unit)? = null
     var onSentenceDone: ((Int) -> Unit)? = null
     var onError: ((Int, String) -> Unit)? = null
@@ -222,6 +215,18 @@ class SherpaOnnxTtsController(
     var onReadyForPrefetchNext: ((currentSentenceIndex: Int, voiceId: String, speed: Float) -> Unit)? = null
     var onVieNeuSentenceActive: ((Int) -> Unit)? = null
     var onVieNeuChapterCompleted: (() -> Unit)? = null
+
+    private val powerManager: PowerManager? by lazy {
+        modelManager.appContext.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+    }
+
+    private fun readDeviceThermalStatus(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { powerManager?.currentThermalStatus ?: 0 }.getOrDefault(0)
+        } else {
+            0
+        }
+    }
 
     private val vieNeuChapterCache: VieNeuChapterAudioCache by lazy {
         VieNeuChapterAudioCache(File(modelManager.appContext.cacheDir, "vieneu_chapter_audio"))
@@ -245,7 +250,8 @@ class SherpaOnnxTtsController(
             textSanitizer = { raw -> textSanitizer(raw, false) },
             getSentencePauseMs = getSentencePauseMs,
             shouldPrewarmNextChapter = shouldPrewarmNextChapter,
-            loadNextChapterSentences = loadNextChapterSentences
+            loadNextChapterSentences = loadNextChapterSentences,
+            getThermalStatus = { readDeviceThermalStatus() }
         ).apply {
             onSentenceActive = { idx -> onVieNeuSentenceActive?.invoke(idx) }
             onWordRange = { idx, start, end -> this@SherpaOnnxTtsController.onWordRange?.invoke(idx, start, end) }
@@ -600,7 +606,6 @@ class SherpaOnnxTtsController(
 
         queuedPrefetchTargets = targets
         queuedPrefetchVoiceId = voiceId
-        queuedPrefetchSpeed = speed
 
         val targetKeys = HashSet<String>(targets.size * 2)
         var firstUncachedKey: String? = null
@@ -752,22 +757,6 @@ class SherpaOnnxTtsController(
                 activePrefetchKey = null
             }
         }
-    }
-
-    /**
-     * Convenience wrapper to prefetch a single upcoming sentence.
-     */
-    fun prefetchSentence(
-        sentenceIndex: Int,
-        rawText: String,
-        voiceId: String,
-        speed: Float
-    ) {
-        prefetchSentences(
-            targets = listOf(PrefetchTarget(sentenceIndex, rawText)),
-            voiceId = voiceId,
-            speed = speed
-        )
     }
 
     private suspend fun synthesizeInternal(
@@ -928,17 +917,19 @@ class SherpaOnnxTtsController(
         if (pieces.isEmpty()) return null
 
         val targetRate = pieces.firstOrNull { !it.isEnglish }?.sampleRate ?: pieces.first().sampleRate
-        val viRmsValues = pieces.filter { !it.isEnglish }.map { computeRms(it.samples) }.filter { it > 1e-4f }
+        val viRmsValues = pieces.filter { !it.isEnglish }
+            .map { PcmDspProcessor.computeRms(it.samples) }
+            .filter { it > 1e-4f }
         val targetViRms = if (viRmsValues.isNotEmpty()) viRmsValues.average().toFloat() else 0f
 
         val processed = pieces.map { piece ->
             var pcm = if (piece.sampleRate != targetRate) {
-                resampleLinear(piece.samples, piece.sampleRate, targetRate)
+                PcmDspProcessor.resampleLinear(piece.samples, piece.sampleRate, targetRate)
             } else {
                 piece.samples.copyOf()
             }
             if (piece.isEnglish && targetViRms > 0f) {
-                val enRms = computeRms(pcm)
+                val enRms = PcmDspProcessor.computeRms(pcm)
                 if (enRms > 1e-4f) {
                     val gain = (targetViRms / enRms).coerceIn(0.6f, 1.6f)
                     for (i in pcm.indices) {
@@ -946,7 +937,7 @@ class SherpaOnnxTtsController(
                     }
                 }
             }
-            applyEdgeFade(pcm, ((targetRate * EDGE_FADE_MS) / 1000).coerceAtLeast(1))
+            PcmDspProcessor.applyEdgeFade(pcm, ((targetRate * EDGE_FADE_MS) / 1000).coerceAtLeast(1))
             pcm
         }
 
@@ -963,41 +954,6 @@ class SherpaOnnxTtsController(
             }
         }
         return SynthesizedAudio(samples = merged, sampleRate = targetRate)
-    }
-
-    private fun computeRms(samples: FloatArray): Float {
-        if (samples.isEmpty()) return 0f
-        var sumSq = 0.0
-        for (s in samples) {
-            sumSq += s * s
-        }
-        return sqrt(sumSq / samples.size).toFloat()
-    }
-
-    private fun resampleLinear(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
-        if (input.isEmpty() || srcRate == dstRate) return input
-        val ratio = srcRate.toDouble() / dstRate.toDouble()
-        val outLen = (input.size / ratio).roundToInt().coerceAtLeast(1)
-        val out = FloatArray(outLen)
-        val lastIdx = input.lastIndex
-        for (i in 0 until outLen) {
-            val pos = i * ratio
-            val idx0 = pos.toInt().coerceIn(0, lastIdx)
-            val idx1 = (idx0 + 1).coerceAtMost(lastIdx)
-            val frac = (pos - idx0).toFloat()
-            out[i] = input[idx0] + (input[idx1] - input[idx0]) * frac
-        }
-        return out
-    }
-
-    private fun applyEdgeFade(samples: FloatArray, fadeSamples: Int) {
-        val fade = minOf(fadeSamples, samples.size / 2)
-        if (fade <= 1) return
-        for (i in 0 until fade) {
-            val gain = i.toFloat() / fade.toFloat()
-            samples[i] *= gain
-            samples[samples.lastIndex - i] *= gain
-        }
     }
 
     /**
@@ -1174,42 +1130,22 @@ class SherpaOnnxTtsController(
             AudioFormat.ENCODING_PCM_FLOAT
         ).coerceAtLeast(sampleRate / 5)
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBufSize * 4)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        val track = AudioTrackFactory.createSpeechTrack(
+            sampleRate = sampleRate,
+            encoding = AudioFormat.ENCODING_PCM_FLOAT,
+            bufferSizeBytes = minBufSize * 4,
+            tag = TAG
+        )
 
         val needSpeedParam = applySpeedOnTrack && kotlin.math.abs(speed - 1.0f) > 0.03f
         val needPitchParam = kotlin.math.abs(pitch - 1.0f) > 0.03f
         if (needSpeedParam || needPitchParam) {
-            runCatching {
-                track.playbackParams = PlaybackParams()
-                    .setPitch(pitch)
-                    .setSpeed(if (applySpeedOnTrack) speed else 1.0f)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed setting PlaybackParams(speed=$speed, pitch=$pitch)", err)
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                val threshold = (sampleRate * 0.08f).toInt().coerceIn(512, track.bufferSizeInFrames)
-                track.startThresholdInFrames = threshold
-            }.onFailure { err ->
-                Log.w(TAG, "Failed setting AudioTrack startThresholdInFrames", err)
-            }
+            AudioTrackFactory.applySpeedAndPitch(
+                track = track,
+                speed = if (applySpeedOnTrack) speed else 1.0f,
+                pitch = pitch,
+                tag = TAG
+            )
         }
         return track
     }

@@ -81,25 +81,37 @@ object PdfBookParser {
         val extractedChapters: List<BookChapter>
         val firstChapter: BookChapter
         val firstChapterResult: Pair<List<TranscriptSentence>, Int>
-        PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
-            val info = pdDocument.documentInformation
-            info?.title?.takeIf { it.isNotBlank() && it.length < 150 }?.let { cleanTitle = it.trim() }
-            info?.author?.takeIf { it.isNotBlank() && it.length < 100 }?.let { authorName = it.trim() }
+        try {
+            PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
+                if (pdDocument.numberOfPages <= 0) {
+                    error("Tệp PDF không có trang nào để đọc")
+                }
+                val info = pdDocument.documentInformation
+                info?.title?.takeIf { it.isNotBlank() && it.length < 150 }?.let { cleanTitle = it.trim() }
+                info?.author?.takeIf { it.isNotBlank() && it.length < 100 }?.let { authorName = it.trim() }
 
-            extractedChapters = extractPdfChaptersFromDocument(pdDocument)
-            firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
-                number = 1,
-                title = "Mở đầu",
-                durationLabel = "10:00",
-                status = ChapterStatus.PLAYING,
-                progressPercent = 0,
-                remainingLabel = "Còn 10:00",
-                entryHref = "1:1"
-            )
-            firstChapterResult = loadPdfChapterSentencesFromDoc(
-                pdDocument = pdDocument,
-                rangeSpec = firstChapter.entryHref,
-                chapterTitle = firstChapter.title
+                extractedChapters = extractPdfChaptersFromDocument(pdDocument)
+                firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
+                    number = 1,
+                    title = "Mở đầu",
+                    durationLabel = "10:00",
+                    status = ChapterStatus.PLAYING,
+                    progressPercent = 0,
+                    remainingLabel = "Còn 10:00",
+                    entryHref = "1:1"
+                )
+                firstChapterResult = loadPdfChapterSentencesFromDoc(
+                    pdDocument = pdDocument,
+                    rangeSpec = firstChapter.entryHref,
+                    chapterTitle = firstChapter.title
+                )
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "Failed loading PDF file ${pdfFile.name}: ${e.message}", e)
+            throw IllegalStateException(
+                "Không thể đọc tệp PDF (tệp có thể bị hỏng hoặc được bảo vệ bằng mật khẩu).",
+                e
             )
         }
 
@@ -107,7 +119,7 @@ object PdfBookParser {
         val (coverFilePath, coverGradient) = extractFirstPageCover(context, pdfFile, bookId, cleanTitle, authorName)
 
         // 3. Cache chapters index for 1ms subsequent lookups
-        saveChaptersIndexCache(pdfFile, extractedChapters)
+        ChaptersIndexCache.save(pdfFile, extractedChapters)
 
         val (firstSentences, firstDurationSec) = firstChapterResult
 
@@ -549,26 +561,6 @@ object PdfBookParser {
             outlineChapters
         } else {
             generateGroupedPageChapters(totalPages)
-        }
-    }
-
-    fun saveChaptersIndexCache(pdfFile: File, chapters: List<BookChapter>) {
-        val cacheFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx")
-        val tmpFile = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.chapters.v2.idx.tmp")
-        try {
-            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                chapters.forEach { ch ->
-                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    writer.write("${ch.number}\t$cleanHref\t$cleanTitle\t${ch.durationLabel}\n")
-                }
-            }
-            if (!tmpFile.renameTo(cacheFile)) {
-                tmpFile.copyTo(cacheFile, overwrite = true)
-            }
-        } catch (_: Exception) {
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
         }
     }
 }

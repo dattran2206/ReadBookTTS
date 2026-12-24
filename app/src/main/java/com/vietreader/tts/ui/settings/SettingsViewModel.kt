@@ -172,14 +172,6 @@ class SettingsViewModel(
         repository.stopVoicePreview()
     }
 
-    fun onToggleCloudSync() {
-        repository.toggleCloudSync()
-    }
-
-    fun onCycleReminderTime() {
-        activeSheetFlow.value = SettingsSheetType.REMINDER_SETTINGS
-    }
-
     fun onUpdateReadingReminder(
         enabled: Boolean,
         hour: Int,
@@ -190,10 +182,6 @@ class SettingsViewModel(
         activeSheetFlow.value = SettingsSheetType.NONE
     }
 
-    fun onCycleDefaultSleepTimer() {
-        activeSheetFlow.value = SettingsSheetType.DEFAULT_SLEEP_TIMER
-    }
-
     fun onUpdateDefaultSleepTimer(minutes: Int) {
         repository.updateDefaultSleepTimer(minutes)
         activeSheetFlow.value = SettingsSheetType.NONE
@@ -202,10 +190,6 @@ class SettingsViewModel(
     fun onUpdateProfile(name: String, role: String) {
         repository.updateReaderProfile(name, role)
         activeSheetFlow.value = SettingsSheetType.NONE
-    }
-
-    fun onUpdateBackupAccountEmail(email: String) {
-        repository.updateBackupAccountEmail(email)
     }
 
     fun exportBackupToUri(
@@ -271,8 +255,6 @@ class SettingsViewModel(
             onResult(result)
         }
     }
-
-    fun getBackupStats(): Triple<Int, Int, Int> = repository.getBackupStats()
 
     fun onTogglePlayPause() {
         repository.togglePlayPause()

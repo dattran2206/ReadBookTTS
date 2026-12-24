@@ -7,6 +7,7 @@ import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.ChapterAudioCacheState
+import com.vietreader.tts.domain.model.CloudBackupSuggestion
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
@@ -34,6 +35,7 @@ interface BookRepository {
     val previewingAmbientTrackId: StateFlow<String?>
     val showOnboarding: StateFlow<Boolean>
     val chapterAudioCacheState: StateFlow<ChapterAudioCacheState>
+    val newCloudBackupSuggestion: StateFlow<CloudBackupSuggestion?>
 
     fun initialize(context: Context)
     suspend fun importBookFromUri(context: Context, uri: Uri): Result<Book>
@@ -78,14 +80,10 @@ interface BookRepository {
         chapterNumber: Int? = null
     ): Result<String>
     fun updateDefaultReadingSpeed(speed: Float)
-    fun toggleCloudSync()
-    fun cycleReminderTime()
     fun updateReadingReminder(enabled: Boolean, hour: Int, minute: Int, days: Set<Int>)
     fun updateReaderProfile(userName: String, userRoleBadge: String)
     fun completeOnboarding(userName: String, userRoleBadge: String)
-    fun cycleDefaultSleepTimer()
     fun updateDefaultSleepTimer(minutes: Int)
-    fun cycleSleepTimer()
     fun setSleepTimer(minutes: Int)
     fun playVoicePreview(
         sampleQuote: String,
@@ -95,7 +93,6 @@ interface BookRepository {
         voiceId: String? = null
     )
     fun stopVoicePreview()
-    fun isTtsSpeaking(): Boolean
     fun releaseAiVoiceEngine()
     fun startChapterPreRender()
     fun startBatchChapterPreRender(chapterCount: Int = 3)
@@ -115,8 +112,9 @@ interface BookRepository {
     fun exportBackupJson(): String
     fun restoreBackupFromJson(jsonString: String): Result<String>
     fun updateBackupAccountEmail(email: String)
-    fun getBackupStats(): Triple<Int, Int, Int>
     suspend fun syncBackupToGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
     suspend fun restoreBackupFromGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
+    suspend fun checkForNewerCloudBackup()
+    fun dismissCloudBackupSuggestion()
     fun getGoogleDriveSyncManager(): com.vietreader.tts.data.cloud.GoogleDriveSyncManager?
 }

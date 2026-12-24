@@ -210,7 +210,6 @@ fun ReaderRoute(
         onToggleControlsCollapsed = viewModel::onToggleControlsCollapsed,
         onToggleOverflowMenu = viewModel::onToggleOverflowMenu,
         onDismissOverflowMenu = viewModel::onDismissOverflowMenu,
-        onCycleSleepTimer = viewModel::onCycleSleepTimer,
         onOpenSleepTimerSheet = viewModel::onOpenSleepTimerSheet,
         onDismissSleepTimerSheet = viewModel::onDismissSleepTimerSheet,
         onSelectSleepTimerMinutes = viewModel::onSelectSleepTimerMinutes,
@@ -262,7 +261,6 @@ fun ReaderScreen(
     onToggleControlsCollapsed: () -> Unit,
     onToggleOverflowMenu: () -> Unit,
     onDismissOverflowMenu: () -> Unit,
-    onCycleSleepTimer: () -> Unit,
     onToggleAutoScroll: () -> Unit,
     onHighlightLevelChange: (HighlightLevel) -> Unit,
     modifier: Modifier = Modifier,
@@ -395,7 +393,6 @@ fun ReaderScreen(
                     onModeChange = onModeChange,
                     onToggleOverflowMenu = onToggleOverflowMenu,
                     onDismissOverflowMenu = onDismissOverflowMenu,
-                    onCycleSleepTimer = onCycleSleepTimer,
                     onOpenSleepTimerSheet = onOpenSleepTimerSheet,
                     onToggleAutoScroll = onToggleAutoScroll,
                     onHighlightLevelChange = onHighlightLevelChange,
@@ -1109,6 +1106,7 @@ private fun DrivingModeCanvas(
 
             if (chapterCacheState.isVieNeuActive && chapterCacheState.isBuffering) {
                 Surface(
+                    modifier = Modifier.padding(top = 8.dp),
                     shape = RoundedCornerShape(999.dp),
                     color = SurfaceContainerLow,
                     border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f))
@@ -2663,7 +2661,6 @@ private fun ReaderScreenPreview() {
             onToggleControlsCollapsed = {},
             onToggleOverflowMenu = {},
             onDismissOverflowMenu = {},
-            onCycleSleepTimer = {},
             onToggleAutoScroll = {},
             onHighlightLevelChange = {}
         )

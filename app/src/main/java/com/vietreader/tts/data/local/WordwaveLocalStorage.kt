@@ -3,7 +3,6 @@ package com.vietreader.tts.data.local
 import android.content.Context
 import android.util.Log
 import com.vietreader.tts.data.parser.EpubAndTxtParser
-import com.vietreader.tts.data.tts.AiVoiceModelManager
 import com.vietreader.tts.domain.model.AmbientIconType
 import com.vietreader.tts.domain.model.AmbientMusicSettings
 import com.vietreader.tts.domain.model.AmbientTrack
@@ -18,7 +17,6 @@ import com.vietreader.tts.domain.model.ReadingThemeMode
 import com.vietreader.tts.domain.model.TranscriptSentence
 import com.vietreader.tts.domain.model.VieNeuCacheRetentionPolicy
 import com.vietreader.tts.domain.model.VoiceCatalog
-import com.vietreader.tts.domain.model.VoiceGroup
 import com.vietreader.tts.domain.model.VoiceInstallStatus
 import com.vietreader.tts.domain.model.VoiceItem
 import com.vietreader.tts.domain.model.VoiceTuningSettings
@@ -26,6 +24,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -35,12 +35,80 @@ import java.util.UUID
 class WordwaveLocalStorage(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("wordwave_preferences", Context.MODE_PRIVATE)
+    private val progressStore = PlaybackProgressStore(context)
     private val stateFile = File(context.filesDir, "wordwave_library_state.json")
     private val ioLock = Any()
 
     companion object {
         private const val TAG = "WordwaveLocalStorage"
         private val REMOVED_SAMPLE_IDS = setOf("demen", "sodo", "kieu", "tatden", "vangbong")
+        const val CLOUD_BACKUP_NEWER_THRESHOLD_MS = 60_000L
+
+        fun shouldSuggestRemoteBackup(
+            remoteTimestampMillis: Long,
+            localLastBackupMillis: Long,
+            dismissedRemoteTimestampMillis: Long
+        ): Boolean {
+            if (remoteTimestampMillis <= 0L) return false
+            if (remoteTimestampMillis == dismissedRemoteTimestampMillis) return false
+            return remoteTimestampMillis > localLastBackupMillis + CLOUD_BACKUP_NEWER_THRESHOLD_MS
+        }
+
+        internal fun resolveStoredVoiceMetadata(
+            rawVoiceName: String,
+            fallbackRegion: String = "Miền Bắc"
+        ): Pair<String, String> {
+            val trimmed = rawVoiceName.trim()
+            val exactMatch = VoiceCatalog.defaultVoiceItems.find {
+                it.name.equals(trimmed, ignoreCase = true)
+            }
+            val systemMatch = if (exactMatch == null && trimmed.isNotBlank()) {
+                VoiceCatalog.defaultVoiceItems.find { item ->
+                    val sysName = item.systemVoiceName ?: return@find false
+                    trimmed.equals(sysName, ignoreCase = true) ||
+                        (trimmed.startsWith("vi-vn-", ignoreCase = true) &&
+                            trimmed.contains(VoiceCatalog.extractVariantKey(sysName), ignoreCase = true))
+                }
+            } else {
+                null
+            }
+            val matchedVoice = exactMatch ?: systemMatch
+            val resolvedName = matchedVoice?.name
+                ?: trimmed.takeIf { it.isNotBlank() }
+                ?: VoiceCatalog.defaultSystemVoiceItems.first().name
+            val resolvedRegion = if (matchedVoice != null) {
+                if (matchedVoice.isAiVoice) "AI • ${matchedVoice.gender}" else matchedVoice.gender
+            } else {
+                fallbackRegion
+            }
+            return resolvedName to resolvedRegion
+        }
+
+        internal fun resolveEffectiveStreakDays(
+            storedStreakDays: Int,
+            lastRecordedDate: String,
+            today: LocalDate = LocalDate.now()
+        ): Int {
+            if (storedStreakDays <= 0 || lastRecordedDate.isBlank()) return 0
+            val lastDate = runCatching { LocalDate.parse(lastRecordedDate) }.getOrNull() ?: return 0
+            val daysBetween = ChronoUnit.DAYS.between(lastDate, today)
+            return if (daysBetween in 0L..1L) storedStreakDays else 0
+        }
+
+        internal fun computeUpdatedStreakDays(
+            storedStreakDays: Int,
+            lastRecordedDate: String,
+            today: LocalDate = LocalDate.now()
+        ): Int {
+            if (lastRecordedDate.isBlank()) return 1
+            val lastDate = runCatching { LocalDate.parse(lastRecordedDate) }.getOrNull() ?: return 1
+            val daysBetween = ChronoUnit.DAYS.between(lastDate, today)
+            return when {
+                daysBetween == 0L -> storedStreakDays.coerceAtLeast(1)
+                daysBetween == 1L -> storedStreakDays.coerceAtLeast(0) + 1
+                else -> 1
+            }
+        }
 
         internal fun writeTextAtomically(dir: File, targetFile: File, content: String) {
             if (!dir.exists()) {
@@ -144,24 +212,22 @@ class WordwaveLocalStorage(private val context: Context) {
                 }
 
                 val bookmarks = parseBookmarksJson(obj.optJSONArray("bookmarks")).orEmpty()
-                val currentChapterNum = obj.optInt("currentChapterNumber", 1)
-                val progressPercent = obj.optInt("progressPercent", 0)
-                val currentSentenceIndex = obj.optInt("currentSentenceIndex", 0).coerceAtLeast(0)
-                val currentPositionSeconds = obj.optInt("currentPositionSeconds", 0)
-                val currentChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
-                val currentChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
+                val jsonChapterNum = obj.optInt("currentChapterNumber", 1)
+                val jsonProgressPercent = obj.optInt("progressPercent", 0)
+                val jsonSentenceIndex = obj.optInt("currentSentenceIndex", 0).coerceAtLeast(0)
+                val jsonPositionSeconds = obj.optInt("currentPositionSeconds", 0)
+                val jsonChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
+                val jsonChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
                 val remainingLabel = obj.optString("remainingTimeLabel", "00:00")
-                val rawVoiceName = obj.optString("voiceName", "Giọng hệ thống 1")
-                val matchedVoice = VoiceCatalog.defaultVoiceItems.find {
-                    it.name.equals(rawVoiceName, ignoreCase = true) ||
-                        (!it.systemVoiceName.isNullOrBlank() &&
-                            rawVoiceName.contains(VoiceCatalog.extractVariantKey(it.systemVoiceName), ignoreCase = true))
-                } ?: VoiceCatalog.defaultSystemVoiceItems.first()
-                val voiceName = matchedVoice.name
-                val voiceRegion = if (matchedVoice.isAiVoice) "AI • ${matchedVoice.gender}" else matchedVoice.gender
+                val hotVoice = progressStore.loadBookVoice(id)
+                val rawVoiceName = hotVoice?.first ?: obj.optString("voiceName", "Giọng hệ thống 1")
+                val (voiceName, voiceRegion) = resolveStoredVoiceMetadata(
+                    rawVoiceName = rawVoiceName,
+                    fallbackRegion = hotVoice?.second ?: obj.optString("voiceRegion", "Miền Bắc")
+                )
                 val isCompleted = obj.optBoolean("isCompleted", false)
                 val isNew = obj.optBoolean("isNew", false)
-                val lastReadEpoch = obj.optLong("lastReadEpochMillis", 0L)
+                val jsonLastReadEpoch = obj.optLong("lastReadEpochMillis", 0L)
                 val coverImagePath = obj.optString("coverImagePath").takeIf { it.isNotBlank() }
                 val title = obj.optString("title", "Sách đã nhập")
                 val author = obj.optString("author", "Tác giả chưa rõ")
@@ -169,13 +235,27 @@ class WordwaveLocalStorage(private val context: Context) {
                 val genreLabel = obj.optString("genreLabel", "Tiểu thuyết")
                 val totalDurationFormatted = obj.optString("totalDurationFormatted", "00:00")
                 val totalChaptersCount = obj.optInt("totalChaptersCount", 1)
-                val currentChapterProgressPercent = if (obj.has("currentChapterProgressPercent")) {
+                val jsonChapterProgressPercent = if (obj.has("currentChapterProgressPercent")) {
                     obj.optInt("currentChapterProgressPercent", 0).coerceIn(0, 100)
                 } else if (totalChaptersCount <= 1) {
-                    progressPercent.coerceIn(0, 100)
+                    jsonProgressPercent.coerceIn(0, 100)
                 } else {
                     0
                 }
+                val hot = progressStore.loadProgress(id)
+                val useHot = hot != null && hot.lastReadEpochMillis > jsonLastReadEpoch
+                val currentChapterNum = if (useHot) hot!!.currentChapterNumber else jsonChapterNum
+                val progressPercent = if (useHot) hot!!.progressPercent else jsonProgressPercent
+                val currentSentenceIndex = if (useHot) hot!!.currentSentenceIndex else jsonSentenceIndex
+                val currentPositionSeconds = if (useHot) hot!!.currentPositionSeconds else jsonPositionSeconds
+                val currentChapterProgressPercent = if (useHot) hot!!.currentChapterProgressPercent else jsonChapterProgressPercent
+                val lastReadEpoch = if (useHot) hot!!.lastReadEpochMillis else jsonLastReadEpoch
+                val currentChapterShort = if (useHot && hot!!.currentChapterNumber != jsonChapterNum) {
+                    "Chương ${hot.currentChapterNumber}"
+                } else {
+                    jsonChapterShort
+                }
+
                 val synopsis = obj.optString("synopsis", "")
                 val formatName = obj.optString("format", BookFormat.EPUB.name)
                 val format = runCatching { BookFormat.valueOf(formatName) }.getOrDefault(BookFormat.EPUB)
@@ -190,6 +270,15 @@ class WordwaveLocalStorage(private val context: Context) {
                     currentChapterNumber = currentChapterNum,
                     currentProgressPercent = currentChapterProgressPercent
                 )
+                val currentChapterTitle = if ((useHot && hot!!.currentChapterNumber != jsonChapterNum) ||
+                    (jsonChapterTitle == "Mở đầu" && chapters.isNotEmpty())
+                ) {
+                    chapters.find { it.number == currentChapterNum }?.fullDisplayTitle
+                        ?: chapters.firstOrNull()?.fullDisplayTitle
+                        ?: "Chương $currentChapterNum"
+                } else {
+                    jsonChapterTitle
+                }
 
                 // Lazy load: sentences are loaded on-demand when entering Reader, not during initial library restore
                 val sentences = emptyList<TranscriptSentence>()
@@ -241,6 +330,30 @@ class WordwaveLocalStorage(private val context: Context) {
             quarantineCorruptFile(stateFile)
             emptyList()
         }
+    }
+
+    fun saveBookProgressHot(bookId: String, snapshot: BookProgressSnapshot) {
+        progressStore.saveProgress(bookId, snapshot)
+    }
+
+    fun removeBookProgressHot(bookId: String) {
+        progressStore.removeProgress(bookId)
+    }
+
+    fun clearAllBookProgressHot() {
+        progressStore.clearAll()
+    }
+
+    fun saveBookVoiceHot(bookId: String, voiceName: String, voiceRegion: String) {
+        progressStore.saveBookVoice(bookId, voiceName, voiceRegion)
+    }
+
+    fun saveAllBookVoicesHot(bookIds: Collection<String>, voiceName: String, voiceRegion: String) {
+        progressStore.saveAllBookVoices(bookIds, voiceName, voiceRegion)
+    }
+
+    fun removeBookVoiceHot(bookId: String) {
+        progressStore.removeBookVoice(bookId)
     }
 
     fun saveBooks(books: List<Book>) = synchronized(ioLock) {
@@ -306,10 +419,12 @@ class WordwaveLocalStorage(private val context: Context) {
     }
 
     fun loadReadingStatsSnapshot(): ReadingStatsSnapshot {
+        val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
         return ReadingStatsSnapshot(
             totalReadingSeconds = prefs.getLong("totalReadingSeconds", 0L),
-            currentStreakDays = prefs.getInt("currentStreakDays", 0),
-            streakLastRecordedDate = prefs.getString("streakLastRecordedDate", "") ?: ""
+            currentStreakDays = resolveEffectiveStreakDays(storedStreak, lastRecorded),
+            streakLastRecordedDate = lastRecorded
         )
     }
 
@@ -326,20 +441,11 @@ class WordwaveLocalStorage(private val context: Context) {
         val currentTotal = prefs.getLong("totalReadingSeconds", 0L)
         val newTotal = currentTotal + durationSeconds
 
-        val today = java.time.LocalDate.now().toString()
+        val todayDate = LocalDate.now()
+        val today = todayDate.toString()
         val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
-        var streak = prefs.getInt("currentStreakDays", 1)
-
-        if (lastRecorded.isBlank()) {
-            streak = 1
-        } else if (lastRecorded != today) {
-            val yesterday = java.time.LocalDate.now().minusDays(1).toString()
-            if (lastRecorded == yesterday) {
-                streak += 1
-            } else {
-                streak = 1
-            }
-        }
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
+        val streak = computeUpdatedStreakDays(storedStreak, lastRecorded, todayDate)
 
         prefs.edit()
             .putLong("totalReadingSeconds", newTotal)
@@ -350,7 +456,9 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun getReadingStats(booksCount: Int = 0): Triple<Int, String, Int> {
         val totalSeconds = prefs.getLong("totalReadingSeconds", 0L)
-        val streak = prefs.getInt("currentStreakDays", if (booksCount > 0) 1 else 0)
+        val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
+        val streak = resolveEffectiveStreakDays(storedStreak, lastRecorded)
         val hours = totalSeconds / 3600
         val minutes = (totalSeconds % 3600) / 60
         val timeLabel = when {
@@ -423,6 +531,13 @@ class WordwaveLocalStorage(private val context: Context) {
         prefs.edit().putBoolean("sleepTimerDefaultExplicitlySet", true).apply()
     }
 
+    fun loadDismissedRemoteBackupTimestamp(): Long =
+        prefs.getLong("dismissedRemoteBackupTimestamp", 0L)
+
+    fun saveDismissedRemoteBackupTimestamp(timestampMillis: Long) {
+        prefs.edit().putLong("dismissedRemoteBackupTimestamp", timestampMillis).apply()
+    }
+
     fun saveAppSettings(settings: AppSettings) {
         prefs.edit()
             .putString("userName", settings.userName)
@@ -475,17 +590,7 @@ class WordwaveLocalStorage(private val context: Context) {
     }
 
     fun saveDefaultVoiceId(voiceId: String) {
-        prefs.edit().putString("default_system_voice_id", voiceId).apply()
-    }
-
-    fun loadVoiceItems(): List<VoiceItem> {
-        val installedAiIds = AiVoiceModelManager(context).getInstalledAiVoiceIds()
-        val defaultId = loadDefaultVoiceId()
-        return VoiceCatalog.buildCombinedVoiceItems(
-            discoveredVoices = emptyList(),
-            installedAiVoiceIds = installedAiIds,
-            activeDefaultId = defaultId
-        )
+        prefs.edit().putString("default_system_voice_id", voiceId).commit()
     }
 
     fun saveVoiceItems(voices: List<VoiceItem>) {

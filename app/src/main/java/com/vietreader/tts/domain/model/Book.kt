@@ -78,10 +78,7 @@ data class VoiceOption(
     val regionTag: String,
     val description: String,
     val isAiVoice: Boolean = false
-) {
-    val displayWithRegion: String
-        get() = "$name ($regionTag)"
-}
+)
 
 enum class BookDetailTab(val label: String) {
     CHAPTERS("Mục lục chương"),

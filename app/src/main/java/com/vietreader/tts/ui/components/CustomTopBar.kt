@@ -507,13 +507,12 @@ fun ReaderTopBar(
     onHighlightLevelChange: (HighlightLevel) -> Unit,
     modifier: Modifier = Modifier,
     isKeepScreenOn: Boolean = false,
-    onCycleSleepTimer: () -> Unit = {},
     onToggleKeepScreenOn: () -> Unit = {},
     onOpenTocClick: (() -> Unit)? = null,
     onOpenAppearanceClick: (() -> Unit)? = null,
     onNavigateToVoiceManagement: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
-    onOpenSleepTimerSheet: () -> Unit = onCycleSleepTimer
+    onOpenSleepTimerSheet: () -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
@@ -574,7 +573,6 @@ fun ReaderTopBar(
                 onDismiss = onDismissOverflowMenu,
                 onModeChange = onModeChange,
                 onOpenSleepTimerSheet = onOpenSleepTimerSheet,
-                onCycleSleepTimer = onCycleSleepTimer,
                 onToggleAutoScroll = onToggleAutoScroll,
                 onHighlightLevelChange = onHighlightLevelChange,
                 onToggleKeepScreenOn = onToggleKeepScreenOn,
@@ -810,7 +808,6 @@ private fun ReaderOverflowDropdown(
     onDismiss: () -> Unit,
     onModeChange: (ReaderMode) -> Unit = {},
     onOpenSleepTimerSheet: () -> Unit = {},
-    onCycleSleepTimer: () -> Unit = onOpenSleepTimerSheet,
     onToggleAutoScroll: () -> Unit,
     onHighlightLevelChange: (HighlightLevel) -> Unit,
     onToggleKeepScreenOn: () -> Unit = {},

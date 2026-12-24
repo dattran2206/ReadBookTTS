@@ -34,6 +34,7 @@ object TxtBookParser {
     private val AUTHOR_LINE_REGEX = Regex(
         """(?im)^\s*(?:tác\s*giả|author|người\s*dịch|dịch\s*giả)\s*[:.\-–—]\s*(.+)$"""
     )
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     private val TITLE_LINE_REGEX = Regex(
         """(?im)^\s*(?:tên\s*truyện|tựa\s*đề|tiêu\s*đề|tác\s*phẩm|book\s*title)\s*[:.\-–—]\s*(.+)$"""
@@ -163,7 +164,7 @@ object TxtBookParser {
         }
 
         // Cache chapters metadata in .chapters.v2.idx for 1ms index lookups
-        saveChaptersIndexCache(txtFile, chapters)
+        ChaptersIndexCache.save(txtFile, chapters)
 
         // Load sentences for Chapter 1
         val firstChapter = chapters.first()
@@ -330,30 +331,10 @@ object TxtBookParser {
     }
 
     private fun cleanChapterTitle(raw: String, fallbackNum: Int): String {
-        var clean = raw.trim().replace(Regex("""\s+"""), " ")
+        var clean = raw.trim().replace(WHITESPACE_REGEX, " ")
         if (clean.length > 80) {
             clean = clean.take(77) + "..."
         }
         return clean.ifBlank { "Chương $fallbackNum" }
-    }
-
-    fun saveChaptersIndexCache(txtFile: File, chapters: List<BookChapter>) {
-        val cacheFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx")
-        val tmpFile = File(txtFile.parentFile, "${txtFile.nameWithoutExtension}.chapters.v2.idx.tmp")
-        try {
-            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                chapters.forEach { ch ->
-                    val cleanTitle = ch.title.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    val cleanHref = ch.entryHref.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                    writer.write("${ch.number}\t$cleanHref\t$cleanTitle\t${ch.durationLabel}\n")
-                }
-            }
-            if (!tmpFile.renameTo(cacheFile)) {
-                tmpFile.copyTo(cacheFile, overwrite = true)
-            }
-        } catch (_: Exception) {
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
-        }
     }
 }

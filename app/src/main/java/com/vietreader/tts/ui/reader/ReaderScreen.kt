@@ -1106,6 +1106,7 @@ private fun DrivingModeCanvas(
 
             if (chapterCacheState.isVieNeuActive && chapterCacheState.isBuffering) {
                 Surface(
+                    modifier = Modifier.padding(top = 8.dp),
                     shape = RoundedCornerShape(999.dp),
                     color = SurfaceContainerLow,
                     border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.4f))

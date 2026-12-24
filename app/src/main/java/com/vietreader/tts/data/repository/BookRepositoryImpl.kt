@@ -461,7 +461,7 @@ class BookRepositoryImpl : BookRepository {
                 selectBookForPlayback(importedBook.id)
             }
             refreshStats(_books.value.size)
-            persistBooksAsync()
+            persistBooksImmediate()
         }
         result
     }
@@ -688,14 +688,42 @@ class BookRepositoryImpl : BookRepository {
         val currentGen = chapterLoadGenCounter.incrementAndGet()
         chapterLoadingJob?.cancel()
         chapterLoadingJob = repoScope.launch(Dispatchers.IO) {
-            val (rawSentences, chapterDurationSec) = if (
-                !selectedBook.epubFilePath.isNullOrBlank() && targetChapter.entryHref.isNotBlank()
-            ) {
-                EpubAndTxtParser.loadEpubChapterSentences(
-                    epubFilePath = selectedBook.epubFilePath,
-                    entryHref = targetChapter.entryHref,
-                    chapterTitle = targetChapter.title
-                )
+            var effectiveChapter = targetChapter
+            val (rawSentences, chapterDurationSec) = if (!selectedBook.epubFilePath.isNullOrBlank()) {
+                var hrefToLoad = effectiveChapter.entryHref
+                var titleToLoad = effectiveChapter.title
+                if (hrefToLoad.isBlank()) {
+                    val healedChapters = EpubAndTxtParser.loadCachedChapters(
+                        epubFilePath = selectedBook.epubFilePath,
+                        currentChapterNumber = chapterNumber,
+                        currentProgressPercent = targetProgress
+                    )
+                    val healedTarget = healedChapters.find { it.number == chapterNumber } ?: healedChapters.firstOrNull()
+                    if (healedTarget != null && healedTarget.entryHref.isNotBlank()) {
+                        effectiveChapter = healedTarget
+                        hrefToLoad = healedTarget.entryHref
+                        titleToLoad = healedTarget.title
+                        _books.update { list ->
+                            list.map { b ->
+                                if (b.id == bookId) {
+                                    b.copy(
+                                        chapters = healedChapters,
+                                        totalChaptersCount = healedChapters.size.coerceAtLeast(1)
+                                    )
+                                } else b
+                            }
+                        }
+                    }
+                }
+                if (hrefToLoad.isNotBlank()) {
+                    EpubAndTxtParser.loadEpubChapterSentences(
+                        epubFilePath = selectedBook.epubFilePath,
+                        entryHref = hrefToLoad,
+                        chapterTitle = titleToLoad
+                    )
+                } else {
+                    selectedBook.sentences to selectedBook.totalDurationSeconds
+                }
             } else {
                 selectedBook.sentences to selectedBook.totalDurationSeconds
             }
@@ -709,7 +737,7 @@ class BookRepositoryImpl : BookRepository {
                 val first = rawSentences[0]
                 val cleanedFirstText = VietnameseSentenceTokenizer.cleanLeadingHeadingFromSentence(
                     text = first.text,
-                    chapterTitle = targetChapter.title
+                    chapterTitle = effectiveChapter.title
                 )
                 if (cleanedFirstText != first.text) {
                     rawSentences.toMutableList().apply {
@@ -723,8 +751,8 @@ class BookRepositoryImpl : BookRepository {
             }
 
             val durationFormatted = formatSeconds(chapterDurationSec)
-            val newChapterFullTitle = targetChapter.fullDisplayTitle
-            val newChapterShort = "Chương ${targetChapter.number}"
+            val newChapterFullTitle = effectiveChapter.fullDisplayTitle
+            val newChapterShort = "Chương ${effectiveChapter.number}"
             val initialIndex = if (chapterSentences.isNotEmpty() && targetSavedSentenceIdx > 0) {
                 targetSavedSentenceIdx.coerceIn(0, chapterSentences.lastIndex)
             } else if (targetProgress > 0 && chapterSentences.size > 1) {
@@ -1388,17 +1416,26 @@ class BookRepositoryImpl : BookRepository {
         val matchedItem = _voiceItems.value.find { it.name == voiceName }
         if (matchedItem != null && !matchedItem.isSelectablePrimaryVoice) return
         _playbackState.update { it?.copy(voiceName = voiceName) }
+        val resolvedRegion = matchedItem?.let {
+            if (it.isAiVoice) "AI • ${it.gender}" else it.gender
+        }
+        var savedRegion: String? = null
         _books.update { list ->
             list.map {
                 if (it.id == current.bookId) {
+                    val nextRegion = resolvedRegion ?: it.voiceRegion
+                    savedRegion = nextRegion
                     it.copy(
                         voiceName = voiceName,
-                        voiceRegion = matchedItem?.region ?: it.voiceRegion
+                        voiceRegion = nextRegion
                     )
                 } else {
                     it
                 }
             }
+        }
+        savedRegion?.let { region ->
+            localStorage?.saveBookVoiceHot(current.bookId, voiceName, region)
         }
         sherpaController?.clearPrefetchCache()
         if (matchedItem == null || !matchedItem.isAiVoice) {
@@ -1429,6 +1466,7 @@ class BookRepositoryImpl : BookRepository {
                 }
             }
         }
+        localStorage?.saveBookVoiceHot(bookId, voiceName, voiceRegion)
         _playbackState.update { current ->
             if (current?.bookId == bookId) {
                 current.copy(voiceName = voiceName)
@@ -1497,13 +1535,19 @@ class BookRepositoryImpl : BookRepository {
             sherpaController?.releaseModel()
             ttsController?.setVoiceByName(selectedVoice.name)
         }
+        val newRegion = if (selectedVoice.isAiVoice) "AI • ${selectedVoice.gender}" else selectedVoice.gender
+        var updatedIds: List<String> = emptyList()
         _books.update { list ->
+            updatedIds = list.map { it.id }
             list.map {
                 it.copy(
                     voiceName = selectedVoice.name,
-                    voiceRegion = if (selectedVoice.isAiVoice) "AI • ${selectedVoice.gender}" else selectedVoice.gender
+                    voiceRegion = newRegion
                 )
             }
+        }
+        if (updatedIds.isNotEmpty()) {
+            localStorage?.saveAllBookVoicesHot(updatedIds, selectedVoice.name, newRegion)
         }
         persistBooksImmediate()
         refreshVieNeuChapterCacheBanner()
@@ -2112,6 +2156,7 @@ class BookRepositoryImpl : BookRepository {
         val remainingBooks = _books.value.filterNot { it.id == bookId }
         _books.value = remainingBooks
         localStorage?.removeBookProgressHot(bookId)
+        localStorage?.removeBookVoiceHot(bookId)
 
         if (_selectedBookIdForDetail.value == bookId) {
             val nextBook = remainingBooks.firstOrNull()

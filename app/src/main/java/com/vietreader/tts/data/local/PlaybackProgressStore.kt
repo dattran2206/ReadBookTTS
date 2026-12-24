@@ -25,6 +25,7 @@ class PlaybackProgressStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "wordwave_playback_progress"
         private const val KEY_PREFIX = "prog_"
+        private const val VOICE_KEY_PREFIX = "voice_"
         private const val FORMAT_VERSION = "v1"
         private const val FIELD_SEPARATOR = '|'
 
@@ -86,5 +87,42 @@ class PlaybackProgressStore(context: Context) {
 
     fun clearAll() {
         prefs.edit().clear().apply()
+    }
+
+    fun saveBookVoice(bookId: String, voiceName: String, voiceRegion: String) {
+        if (bookId.isBlank() || voiceName.isBlank()) return
+        val payload = "${voiceName.replace(FIELD_SEPARATOR, ' ')}$FIELD_SEPARATOR${voiceRegion.replace(FIELD_SEPARATOR, ' ')}"
+        prefs.edit().putString("$VOICE_KEY_PREFIX$bookId", payload).commit()
+    }
+
+    fun saveAllBookVoices(bookIds: Collection<String>, voiceName: String, voiceRegion: String) {
+        if (bookIds.isEmpty() || voiceName.isBlank()) return
+        val payload = "${voiceName.replace(FIELD_SEPARATOR, ' ')}$FIELD_SEPARATOR${voiceRegion.replace(FIELD_SEPARATOR, ' ')}"
+        val editor = prefs.edit()
+        var hasEntry = false
+        for (bookId in bookIds) {
+            if (bookId.isNotBlank()) {
+                editor.putString("$VOICE_KEY_PREFIX$bookId", payload)
+                hasEntry = true
+            }
+        }
+        if (hasEntry) {
+            editor.commit()
+        }
+    }
+
+    fun loadBookVoice(bookId: String): Pair<String, String>? {
+        if (bookId.isBlank()) return null
+        val raw = prefs.getString("$VOICE_KEY_PREFIX$bookId", null) ?: return null
+        val sepIdx = raw.indexOf(FIELD_SEPARATOR)
+        if (sepIdx <= 0) return null
+        val name = raw.substring(0, sepIdx).trim()
+        val region = raw.substring(sepIdx + 1).trim()
+        return if (name.isNotBlank()) name to region else null
+    }
+
+    fun removeBookVoice(bookId: String) {
+        if (bookId.isBlank()) return
+        prefs.edit().remove("$VOICE_KEY_PREFIX$bookId").commit()
     }
 }

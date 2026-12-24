@@ -81,25 +81,37 @@ object PdfBookParser {
         val extractedChapters: List<BookChapter>
         val firstChapter: BookChapter
         val firstChapterResult: Pair<List<TranscriptSentence>, Int>
-        PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
-            val info = pdDocument.documentInformation
-            info?.title?.takeIf { it.isNotBlank() && it.length < 150 }?.let { cleanTitle = it.trim() }
-            info?.author?.takeIf { it.isNotBlank() && it.length < 100 }?.let { authorName = it.trim() }
+        try {
+            PDDocument.load(pdfFile, getSafeMemorySetting(pdfFile)).use { pdDocument ->
+                if (pdDocument.numberOfPages <= 0) {
+                    error("Tệp PDF không có trang nào để đọc")
+                }
+                val info = pdDocument.documentInformation
+                info?.title?.takeIf { it.isNotBlank() && it.length < 150 }?.let { cleanTitle = it.trim() }
+                info?.author?.takeIf { it.isNotBlank() && it.length < 100 }?.let { authorName = it.trim() }
 
-            extractedChapters = extractPdfChaptersFromDocument(pdDocument)
-            firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
-                number = 1,
-                title = "Mở đầu",
-                durationLabel = "10:00",
-                status = ChapterStatus.PLAYING,
-                progressPercent = 0,
-                remainingLabel = "Còn 10:00",
-                entryHref = "1:1"
-            )
-            firstChapterResult = loadPdfChapterSentencesFromDoc(
-                pdDocument = pdDocument,
-                rangeSpec = firstChapter.entryHref,
-                chapterTitle = firstChapter.title
+                extractedChapters = extractPdfChaptersFromDocument(pdDocument)
+                firstChapter = extractedChapters.firstOrNull() ?: BookChapter(
+                    number = 1,
+                    title = "Mở đầu",
+                    durationLabel = "10:00",
+                    status = ChapterStatus.PLAYING,
+                    progressPercent = 0,
+                    remainingLabel = "Còn 10:00",
+                    entryHref = "1:1"
+                )
+                firstChapterResult = loadPdfChapterSentencesFromDoc(
+                    pdDocument = pdDocument,
+                    rangeSpec = firstChapter.entryHref,
+                    chapterTitle = firstChapter.title
+                )
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "Failed loading PDF file ${pdfFile.name}: ${e.message}", e)
+            throw IllegalStateException(
+                "Không thể đọc tệp PDF (tệp có thể bị hỏng hoặc được bảo vệ bằng mật khẩu).",
+                e
             )
         }
 

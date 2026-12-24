@@ -181,10 +181,11 @@ class WordwaveLocalStorage(private val context: Context) {
                 val jsonChapterTitle = obj.optString("currentChapterTitle", "Chương 1")
                 val jsonChapterShort = obj.optString("currentChapterShortLabel", "Chương 1")
                 val remainingLabel = obj.optString("remainingTimeLabel", "00:00")
-                val rawVoiceName = obj.optString("voiceName", "Giọng hệ thống 1")
+                val hotVoice = progressStore.loadBookVoice(id)
+                val rawVoiceName = hotVoice?.first ?: obj.optString("voiceName", "Giọng hệ thống 1")
                 val (voiceName, voiceRegion) = resolveStoredVoiceMetadata(
                     rawVoiceName = rawVoiceName,
-                    fallbackRegion = obj.optString("voiceRegion", "Miền Bắc")
+                    fallbackRegion = hotVoice?.second ?: obj.optString("voiceRegion", "Miền Bắc")
                 )
                 val isCompleted = obj.optBoolean("isCompleted", false)
                 val isNew = obj.optBoolean("isNew", false)
@@ -303,6 +304,18 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun clearAllBookProgressHot() {
         progressStore.clearAll()
+    }
+
+    fun saveBookVoiceHot(bookId: String, voiceName: String, voiceRegion: String) {
+        progressStore.saveBookVoice(bookId, voiceName, voiceRegion)
+    }
+
+    fun saveAllBookVoicesHot(bookIds: Collection<String>, voiceName: String, voiceRegion: String) {
+        progressStore.saveAllBookVoices(bookIds, voiceName, voiceRegion)
+    }
+
+    fun removeBookVoiceHot(bookId: String) {
+        progressStore.removeBookVoice(bookId)
     }
 
     fun saveBooks(books: List<Book>) = synchronized(ioLock) {
@@ -537,7 +550,7 @@ class WordwaveLocalStorage(private val context: Context) {
     }
 
     fun saveDefaultVoiceId(voiceId: String) {
-        prefs.edit().putString("default_system_voice_id", voiceId).apply()
+        prefs.edit().putString("default_system_voice_id", voiceId).commit()
     }
 
     fun saveVoiceItems(voices: List<VoiceItem>) {

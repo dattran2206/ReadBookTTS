@@ -127,61 +127,59 @@ object EpubAndTxtParser {
         defaultVoiceName: String = "Giọng hệ thống 1",
         defaultVoiceRegion: String = "Ngoại tuyến"
     ): Result<Book> = runCatching {
-        val rawDisplayName = resolveDisplayName(context, uri) ?: "Sach_moi.epub"
+        val rawDisplayName = resolveDisplayName(context, uri) ?: "Sach_moi"
         val displayName = sanitizeFileName(rawDisplayName)
-        val lower = displayName.lowercase(Locale.ROOT)
-        val isTxt = lower.endsWith(".txt")
-        val isPdf = lower.endsWith(".pdf")
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
         val bookId = "book_${System.currentTimeMillis()}"
 
         val booksDir = File(context.filesDir, "books").apply { mkdirs() }
-        val extension = when {
-            isPdf -> "pdf"
-            isTxt -> "txt"
-            else -> "epub"
-        }
-        val destFile = File(booksDir, "$bookId.$extension")
+        val tmpImportFile = File(booksDir, "$bookId.import.tmp")
+        var destFile: File? = null
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmpImportFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: error("Không thể mở tệp sách từ bộ nhớ thiết bị")
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output, bufferSize = 32 * 1024)
+            if (!tmpImportFile.exists() || tmpImportFile.length() == 0L) {
+                error("Tệp sách trống hoặc không thể đọc dữ liệu")
             }
-        } ?: error("Không thể mở tệp sách từ bộ nhớ thiết bị")
 
-        when {
-            isPdf -> {
-                PdfBookParser.parsePdfFile(
-                    context = context,
-                    bookId = bookId,
-                    pdfFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
+            val header = ByteArray(16)
+            val headerRead = tmpImportFile.inputStream().use { it.read(header) }.coerceAtLeast(0)
+            val strategy = DocumentParserRegistry.resolveForImport(
+                displayName = displayName,
+                mimeType = mimeType,
+                headerBytes = header,
+                headerLength = headerRead
+            )
+
+            val resolvedDest = File(booksDir, "$bookId.${strategy.fileExtension}")
+            destFile = resolvedDest
+            if (!tmpImportFile.renameTo(resolvedDest)) {
+                tmpImportFile.copyTo(resolvedDest, overwrite = true)
+                tmpImportFile.delete()
             }
-            isTxt -> {
-                TxtBookParser.parseTxtFile(
-                    context = context,
-                    bookId = bookId,
-                    txtFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
+
+            strategy.parseLocalFile(
+                context = context,
+                bookId = bookId,
+                file = resolvedDest,
+                originalFileName = displayName,
+                defaultVoiceName = defaultVoiceName,
+                defaultVoiceRegion = defaultVoiceRegion
+            )
+        } catch (err: Exception) {
+            runCatching { tmpImportFile.delete() }
+            if (err !is kotlin.coroutines.cancellation.CancellationException) {
+                destFile?.let { runCatching { if (it.exists()) it.delete() } }
             }
-            else -> {
-                parseLocalEpubFile(
-                    context = context,
-                    bookId = bookId,
-                    epubFile = destFile,
-                    originalFileName = displayName,
-                    defaultVoiceName = defaultVoiceName,
-                    defaultVoiceRegion = defaultVoiceRegion
-                )
-            }
+            throw err
         }
     }.onFailure { err ->
         if (err is kotlin.coroutines.cancellation.CancellationException) throw err
+        Log.w(TAG, "Failed importing book from uri=$uri: ${err.message}", err)
     }
 
     /**
@@ -668,10 +666,21 @@ object EpubAndTxtParser {
             spineIds.mapNotNull { id ->
                 manifestHrefById[id]?.substringBefore('#')?.let { resolveZipPath(opfBaseDir, it) }
             }
-        } else {
+        } else if (manifestHrefById.isNotEmpty()) {
             manifestHrefById.values
                 .filter { it.endsWith(".html", true) || it.endsWith(".xhtml", true) || it.endsWith(".htm", true) }
                 .map { resolveZipPath(opfBaseDir, it.substringBefore('#')) }
+        } else {
+            // Fallback for non-standard EPUBs where OPF manifest couldn't be parsed: scan ZIP HTML entries
+            val htmlEntries = ArrayList<String>()
+            val zipEntries = zip.entries()
+            while (zipEntries.hasMoreElements()) {
+                val name = zipEntries.nextElement().name
+                if (name.endsWith(".html", true) || name.endsWith(".xhtml", true) || name.endsWith(".htm", true)) {
+                    htmlEntries.add(name)
+                }
+            }
+            htmlEntries.sorted()
         }
 
         val tocHref = tocItemId?.let { manifestHrefById[it] } ?: "toc.ncx"

@@ -24,6 +24,7 @@ import com.vietreader.tts.domain.model.BookBookmark
 import com.vietreader.tts.domain.model.BookChapter
 import com.vietreader.tts.domain.model.ChapterAudioCacheState
 import com.vietreader.tts.domain.model.ChapterStatus
+import com.vietreader.tts.domain.model.CloudBackupSuggestion
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
@@ -124,6 +125,9 @@ class BookRepositoryImpl : BookRepository {
 
     private val _chapterAudioCacheState = MutableStateFlow(ChapterAudioCacheState())
     override val chapterAudioCacheState: StateFlow<ChapterAudioCacheState> = _chapterAudioCacheState.asStateFlow()
+
+    private val _newCloudBackupSuggestion = MutableStateFlow<CloudBackupSuggestion?>(null)
+    override val newCloudBackupSuggestion: StateFlow<CloudBackupSuggestion?> = _newCloudBackupSuggestion.asStateFlow()
 
     private var ttsController: SystemTtsController? = null
     private var aiVoiceModelManager: AiVoiceModelManager? = null
@@ -234,6 +238,7 @@ class BookRepositoryImpl : BookRepository {
                         if (e is CancellationException) throw e
                         Log.w(TAG, "Failed pre-extracting shared AI TTS assets: ${e.message}", e)
                     }
+                checkForNewerCloudBackup()
             }
 
             val sherpa = SherpaOnnxTtsController(
@@ -2752,6 +2757,55 @@ class BookRepositoryImpl : BookRepository {
 
     override fun getGoogleDriveSyncManager(): GoogleDriveSyncManager? = googleDriveSyncManager
 
+    override suspend fun checkForNewerCloudBackup() = withContext(Dispatchers.IO) {
+        val driveMgr = googleDriveSyncManager ?: return@withContext
+        val storage = localStorage ?: return@withContext
+        if (driveMgr.getSignedInAccount() == null) {
+            _newCloudBackupSuggestion.value = null
+            return@withContext
+        }
+        val result = try {
+            driveMgr.fetchLatestBackupModifiedTimeMillis()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.d(TAG, "Silent cloud backup check failed: ${e.message}")
+            return@withContext
+        }
+        val remoteMillis = result.getOrElse { err ->
+            Log.d(TAG, "Silent cloud backup check returned failure: ${err.message}")
+            return@withContext
+        }
+        if (remoteMillis == null) {
+            _newCloudBackupSuggestion.value = null
+            return@withContext
+        }
+        val shouldSuggest = WordwaveLocalStorage.shouldSuggestRemoteBackup(
+            remoteTimestampMillis = remoteMillis,
+            localLastBackupMillis = _appSettings.value.lastBackupTimestamp,
+            dismissedRemoteTimestampMillis = storage.loadDismissedRemoteBackupTimestamp()
+        )
+        if (shouldSuggest) {
+            val zone = java.time.ZoneId.systemDefault()
+            val remoteDateTime = java.time.Instant.ofEpochMilli(remoteMillis).atZone(zone)
+            val today = java.time.LocalDate.now(zone)
+            val pattern = if (remoteDateTime.toLocalDate() == today) "HH:mm" else "HH:mm dd/MM"
+            val formattedLabel = remoteDateTime.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
+            _newCloudBackupSuggestion.value = CloudBackupSuggestion(
+                remoteTimestampMillis = remoteMillis,
+                formattedTimeLabel = formattedLabel
+            )
+        } else {
+            _newCloudBackupSuggestion.value = null
+        }
+    }
+
+    override fun dismissCloudBackupSuggestion() {
+        val suggestion = _newCloudBackupSuggestion.value ?: return
+        localStorage?.saveDismissedRemoteBackupTimestamp(suggestion.remoteTimestampMillis)
+        _newCloudBackupSuggestion.value = null
+    }
+
     override suspend fun syncBackupToGoogleDrive(onProgress: (String) -> Unit): Result<String> {
         val coordinator = cloudSyncCoordinator
             ?: return Result.failure(IllegalStateException("Dịch vụ Google Drive chưa sẵn sàng"))
@@ -2778,6 +2832,7 @@ class BookRepositoryImpl : BookRepository {
                     backupAccountEmail = outcome.accountEmail.ifBlank { cur.backupAccountEmail }
                 )
             }
+            _newCloudBackupSuggestion.value = null
             val timeStr = "%02d:%02d".format(
                 java.time.LocalTime.now().hour,
                 java.time.LocalTime.now().minute
@@ -2808,6 +2863,10 @@ class BookRepositoryImpl : BookRepository {
         return restoreResult.fold(
             onSuccess = { payload ->
                 applyRestoredPayload(payload, snapshotBookIds)
+                updateAndPersistAppSettings { cur ->
+                    cur.copy(lastBackupTimestamp = maxOf(cur.lastBackupTimestamp, System.currentTimeMillis()))
+                }
+                _newCloudBackupSuggestion.value = null
                 Result.success(buildRestoreSuccessMessage(payload))
             },
             onFailure = { err ->

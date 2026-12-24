@@ -2,6 +2,7 @@ package com.vietreader.tts.ui.library
 
 import androidx.compose.runtime.Immutable
 import com.vietreader.tts.domain.model.Book
+import com.vietreader.tts.domain.model.CloudBackupSuggestion
 import com.vietreader.tts.domain.model.LibraryFilter
 import com.vietreader.tts.domain.model.LibrarySortOption
 import com.vietreader.tts.domain.model.LibraryViewMode
@@ -21,6 +22,9 @@ data class LibraryUiState(
     val isFilterSheetVisible: Boolean = false,
     val isImportingBook: Boolean = false,
     val importProgressMessage: String = "",
+    val newCloudBackupSuggestion: CloudBackupSuggestion? = null,
+    val isCloudRestoring: Boolean = false,
+    val cloudRestoreProgressMessage: String = "",
     val selectedTab: AppBottomTab = AppBottomTab.LIBRARY,
     val playbackState: PlaybackState? = null
 ) {

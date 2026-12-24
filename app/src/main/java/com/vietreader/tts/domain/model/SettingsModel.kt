@@ -132,3 +132,9 @@ data class AppSettings(
     val sleepTimerSummary: String
         get() = if (defaultSleepTimerMinutes > 0) "$defaultSleepTimerMinutes phút" else "Tắt"
 }
+
+@Immutable
+data class CloudBackupSuggestion(
+    val remoteTimestampMillis: Long,
+    val formattedTimeLabel: String
+)

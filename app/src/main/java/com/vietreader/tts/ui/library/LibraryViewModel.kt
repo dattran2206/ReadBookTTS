@@ -42,6 +42,8 @@ class LibraryViewModel(
         val isFilterSheetVisible: Boolean = false,
         val isImportingBook: Boolean = false,
         val importProgressMessage: String = "",
+        val isCloudRestoring: Boolean = false,
+        val cloudRestoreProgressMessage: String = "",
         val selectedTab: AppBottomTab = AppBottomTab.LIBRARY
     )
 
@@ -70,8 +72,9 @@ class LibraryViewModel(
         repository.books.map { it.size }.distinctUntilChanged(),
         displayedBooksFlow,
         repository.playbackState.distinctForMiniPlayer(),
+        repository.newCloudBackupSuggestion,
         controlState
-    ) { allBooksCount, filteredBooks, playbackState, controls ->
+    ) { allBooksCount, filteredBooks, playbackState, backupSuggestion, controls ->
         LibraryUiState(
             allBooksCount = allBooksCount,
             displayedBooks = filteredBooks,
@@ -83,6 +86,9 @@ class LibraryViewModel(
             isFilterSheetVisible = controls.isFilterSheetVisible,
             isImportingBook = controls.isImportingBook,
             importProgressMessage = controls.importProgressMessage,
+            newCloudBackupSuggestion = backupSuggestion,
+            isCloudRestoring = controls.isCloudRestoring,
+            cloudRestoreProgressMessage = controls.cloudRestoreProgressMessage,
             selectedTab = controls.selectedTab,
             playbackState = playbackState
         )
@@ -92,6 +98,7 @@ class LibraryViewModel(
         initialValue = LibraryUiState(
             allBooksCount = repository.books.value.size,
             displayedBooks = repository.books.value,
+            newCloudBackupSuggestion = repository.newCloudBackupSuggestion.value,
             playbackState = repository.playbackState.value?.forMiniPlayer()
         )
     )
@@ -150,6 +157,42 @@ class LibraryViewModel(
     fun onTabSelected(tab: AppBottomTab) {
         if (tab == AppBottomTab.LIBRARY) {
             controlState.update { it.copy(selectedTab = tab) }
+        }
+    }
+
+    fun onDismissCloudBackupSuggestion() {
+        repository.dismissCloudBackupSuggestion()
+    }
+
+    fun onAcceptCloudBackupSuggestion(
+        onSuccess: (String) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (controlState.value.isCloudRestoring) return
+        controlState.update {
+            it.copy(
+                isCloudRestoring = true,
+                cloudRestoreProgressMessage = "Đang kết nối Google Drive..."
+            )
+        }
+        viewModelScope.launch {
+            val result = try {
+                repository.restoreBackupFromGoogleDrive { msg ->
+                    controlState.update { it.copy(cloudRestoreProgressMessage = msg) }
+                }
+            } finally {
+                controlState.update {
+                    it.copy(
+                        isCloudRestoring = false,
+                        cloudRestoreProgressMessage = ""
+                    )
+                }
+            }
+            result.onSuccess { message ->
+                onSuccess(message)
+            }.onFailure { err ->
+                onError(err.message ?: "Không thể đồng bộ bản sao lưu từ Google Drive")
+            }
         }
     }
 

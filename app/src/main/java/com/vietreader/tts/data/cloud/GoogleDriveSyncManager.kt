@@ -56,6 +56,16 @@ class GoogleDriveSyncManager(private val context: Context) {
         private const val TEXT_READ_TIMEOUT_MS = 25_000
         private const val BINARY_READ_TIMEOUT_MS = 60_000
         private const val MAX_TEXT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+
+        fun parseDriveModifiedTimeMillis(raw: String?): Long? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return try {
+                java.time.Instant.parse(trimmed).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -218,6 +228,18 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun findBackupFiles(token: String): List<DriveFileMeta> {
         val query = "name = '$BACKUP_FILENAME' and trashed = false"
         return listAppDataFiles(token = token, query = query, maxPages = 2)
+    }
+
+    suspend fun fetchLatestBackupModifiedTimeMillis(): Result<Long?> {
+        if (getSignedInAccount() == null) {
+            return Result.success(null)
+        }
+        return withDriveToken { token ->
+            findBackupFiles(token)
+                .firstOrNull()
+                ?.modifiedTime
+                ?.let(::parseDriveModifiedTimeMillis)
+        }
     }
 
     fun uploadJsonToAppData(

@@ -7,6 +7,7 @@ import com.vietreader.tts.domain.model.AmbientTrack
 import com.vietreader.tts.domain.model.AppSettings
 import com.vietreader.tts.domain.model.Book
 import com.vietreader.tts.domain.model.ChapterAudioCacheState
+import com.vietreader.tts.domain.model.CloudBackupSuggestion
 import com.vietreader.tts.domain.model.HighlightLevel
 import com.vietreader.tts.domain.model.PlaybackState
 import com.vietreader.tts.domain.model.PronunciationRule
@@ -34,6 +35,7 @@ interface BookRepository {
     val previewingAmbientTrackId: StateFlow<String?>
     val showOnboarding: StateFlow<Boolean>
     val chapterAudioCacheState: StateFlow<ChapterAudioCacheState>
+    val newCloudBackupSuggestion: StateFlow<CloudBackupSuggestion?>
 
     fun initialize(context: Context)
     suspend fun importBookFromUri(context: Context, uri: Uri): Result<Book>
@@ -112,5 +114,7 @@ interface BookRepository {
     fun updateBackupAccountEmail(email: String)
     suspend fun syncBackupToGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
     suspend fun restoreBackupFromGoogleDrive(onProgress: (String) -> Unit = {}): Result<String>
+    suspend fun checkForNewerCloudBackup()
+    fun dismissCloudBackupSuggestion()
     fun getGoogleDriveSyncManager(): com.vietreader.tts.data.cloud.GoogleDriveSyncManager?
 }

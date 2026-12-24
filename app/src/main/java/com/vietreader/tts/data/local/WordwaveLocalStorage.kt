@@ -24,6 +24,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -40,6 +42,17 @@ class WordwaveLocalStorage(private val context: Context) {
     companion object {
         private const val TAG = "WordwaveLocalStorage"
         private val REMOVED_SAMPLE_IDS = setOf("demen", "sodo", "kieu", "tatden", "vangbong")
+        const val CLOUD_BACKUP_NEWER_THRESHOLD_MS = 60_000L
+
+        fun shouldSuggestRemoteBackup(
+            remoteTimestampMillis: Long,
+            localLastBackupMillis: Long,
+            dismissedRemoteTimestampMillis: Long
+        ): Boolean {
+            if (remoteTimestampMillis <= 0L) return false
+            if (remoteTimestampMillis == dismissedRemoteTimestampMillis) return false
+            return remoteTimestampMillis > localLastBackupMillis + CLOUD_BACKUP_NEWER_THRESHOLD_MS
+        }
 
         internal fun resolveStoredVoiceMetadata(
             rawVoiceName: String,
@@ -69,6 +82,32 @@ class WordwaveLocalStorage(private val context: Context) {
                 fallbackRegion
             }
             return resolvedName to resolvedRegion
+        }
+
+        internal fun resolveEffectiveStreakDays(
+            storedStreakDays: Int,
+            lastRecordedDate: String,
+            today: LocalDate = LocalDate.now()
+        ): Int {
+            if (storedStreakDays <= 0 || lastRecordedDate.isBlank()) return 0
+            val lastDate = runCatching { LocalDate.parse(lastRecordedDate) }.getOrNull() ?: return 0
+            val daysBetween = ChronoUnit.DAYS.between(lastDate, today)
+            return if (daysBetween in 0L..1L) storedStreakDays else 0
+        }
+
+        internal fun computeUpdatedStreakDays(
+            storedStreakDays: Int,
+            lastRecordedDate: String,
+            today: LocalDate = LocalDate.now()
+        ): Int {
+            if (lastRecordedDate.isBlank()) return 1
+            val lastDate = runCatching { LocalDate.parse(lastRecordedDate) }.getOrNull() ?: return 1
+            val daysBetween = ChronoUnit.DAYS.between(lastDate, today)
+            return when {
+                daysBetween == 0L -> storedStreakDays.coerceAtLeast(1)
+                daysBetween == 1L -> storedStreakDays.coerceAtLeast(0) + 1
+                else -> 1
+            }
         }
 
         internal fun writeTextAtomically(dir: File, targetFile: File, content: String) {
@@ -380,10 +419,12 @@ class WordwaveLocalStorage(private val context: Context) {
     }
 
     fun loadReadingStatsSnapshot(): ReadingStatsSnapshot {
+        val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
         return ReadingStatsSnapshot(
             totalReadingSeconds = prefs.getLong("totalReadingSeconds", 0L),
-            currentStreakDays = prefs.getInt("currentStreakDays", 0),
-            streakLastRecordedDate = prefs.getString("streakLastRecordedDate", "") ?: ""
+            currentStreakDays = resolveEffectiveStreakDays(storedStreak, lastRecorded),
+            streakLastRecordedDate = lastRecorded
         )
     }
 
@@ -400,20 +441,11 @@ class WordwaveLocalStorage(private val context: Context) {
         val currentTotal = prefs.getLong("totalReadingSeconds", 0L)
         val newTotal = currentTotal + durationSeconds
 
-        val today = java.time.LocalDate.now().toString()
+        val todayDate = LocalDate.now()
+        val today = todayDate.toString()
         val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
-        var streak = prefs.getInt("currentStreakDays", 1)
-
-        if (lastRecorded.isBlank()) {
-            streak = 1
-        } else if (lastRecorded != today) {
-            val yesterday = java.time.LocalDate.now().minusDays(1).toString()
-            if (lastRecorded == yesterday) {
-                streak += 1
-            } else {
-                streak = 1
-            }
-        }
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
+        val streak = computeUpdatedStreakDays(storedStreak, lastRecorded, todayDate)
 
         prefs.edit()
             .putLong("totalReadingSeconds", newTotal)
@@ -424,7 +456,9 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun getReadingStats(booksCount: Int = 0): Triple<Int, String, Int> {
         val totalSeconds = prefs.getLong("totalReadingSeconds", 0L)
-        val streak = prefs.getInt("currentStreakDays", if (booksCount > 0) 1 else 0)
+        val lastRecorded = prefs.getString("streakLastRecordedDate", "") ?: ""
+        val storedStreak = prefs.getInt("currentStreakDays", 0)
+        val streak = resolveEffectiveStreakDays(storedStreak, lastRecorded)
         val hours = totalSeconds / 3600
         val minutes = (totalSeconds % 3600) / 60
         val timeLabel = when {
@@ -495,6 +529,13 @@ class WordwaveLocalStorage(private val context: Context) {
 
     fun markDefaultSleepTimerExplicitlySet() {
         prefs.edit().putBoolean("sleepTimerDefaultExplicitlySet", true).apply()
+    }
+
+    fun loadDismissedRemoteBackupTimestamp(): Long =
+        prefs.getLong("dismissedRemoteBackupTimestamp", 0L)
+
+    fun saveDismissedRemoteBackupTimestamp(timestampMillis: Long) {
+        prefs.edit().putLong("dismissedRemoteBackupTimestamp", timestampMillis).apply()
     }
 
     fun saveAppSettings(settings: AppSettings) {

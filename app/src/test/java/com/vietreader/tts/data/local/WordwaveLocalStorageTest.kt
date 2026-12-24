@@ -12,6 +12,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -101,5 +102,28 @@ class WordwaveLocalStorageTest {
 
         val (sys2Name, _) = WordwaveLocalStorage.resolveStoredVoiceMetadata("vi-vn-x-vie-local")
         assertEquals("Giọng hệ thống 2", sys2Name)
+    }
+
+    @Test
+    fun `resolveEffectiveStreakDays keeps today and yesterday and resets on gaps or invalid dates`() {
+        val today = LocalDate.of(2026, 12, 25)
+        assertEquals(14, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "2026-12-25", today))
+        assertEquals(14, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "2026-12-24", today))
+        assertEquals(0, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "2026-12-23", today))
+        assertEquals(0, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "2026-12-26", today))
+        assertEquals(0, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "", today))
+        assertEquals(0, WordwaveLocalStorage.resolveEffectiveStreakDays(14, "invalid-date", today))
+        assertEquals(0, WordwaveLocalStorage.resolveEffectiveStreakDays(0, "2026-12-25", today))
+    }
+
+    @Test
+    fun `computeUpdatedStreakDays handles same day, consecutive day, and gaps`() {
+        val today = LocalDate.of(2026, 12, 25)
+        assertEquals(5, WordwaveLocalStorage.computeUpdatedStreakDays(5, "2026-12-25", today))
+        assertEquals(6, WordwaveLocalStorage.computeUpdatedStreakDays(5, "2026-12-24", today))
+        assertEquals(1, WordwaveLocalStorage.computeUpdatedStreakDays(14, "2026-12-22", today))
+        assertEquals(1, WordwaveLocalStorage.computeUpdatedStreakDays(14, "2026-12-26", today))
+        assertEquals(1, WordwaveLocalStorage.computeUpdatedStreakDays(0, "", today))
+        assertEquals(1, WordwaveLocalStorage.computeUpdatedStreakDays(7, "bad-date", today))
     }
 }

@@ -193,15 +193,7 @@ fun AmbientMusicScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Header Summary Card (matching VoiceManagementScreen's OfflineStorageHeaderCard)
-            item(key = "ambient_summary_header") {
-                AmbientSummaryHeaderCard(
-                    totalTracksCount = uiState.builtInTracks.size + uiState.customTracks.size,
-                    customTracksCount = uiState.customTracks.size,
-                    activeTrackTitle = uiState.activeTrack?.title ?: "Giai điệu Tĩnh tâm"
-                )
-            }
-
+            // 1. Status Banner (if any)
             if (!uiState.importStatusMessage.isNullOrBlank()) {
                 item(key = "status_banner") {
                     Surface(
@@ -267,16 +259,12 @@ fun AmbientMusicScreen(
                 }
             }
 
-            // 4. Group 1: Built-in Relaxing Tracks (matching VoiceGroupHeader + VoiceItemCard)
+            // 4. Group 1: Built-in Relaxing Tracks
             if (showBuiltIn && uiState.builtInTracks.isNotEmpty()) {
                 item(key = "header_builtin") {
-                    AmbientGroupHeader(
-                        icon = Icons.Outlined.AutoAwesome,
-                        title = "Âm thanh thư giãn có sẵn",
-                        subtitle = "Chạy ngoại tuyến • Tự động lặp mượt mà khi đọc sách",
-                        badgeText = "Có sẵn",
+                    AmbientSectionHeader(
+                        title = "Âm thanh có sẵn",
                         count = uiState.builtInTracks.size,
-                        isHighlightedGroup = false,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                     )
                 }
@@ -299,14 +287,10 @@ fun AmbientMusicScreen(
             // 5. Group 2: User's Custom Tracks
             if (showCustom) {
                 item(key = "header_custom") {
-                    AmbientGroupHeader(
-                        icon = Icons.Outlined.MusicNote,
-                        title = "Nhạc nền từ thiết bị",
-                        subtitle = "Hỗ trợ file MP3, WAV, M4A, OGG lưu trên máy của bạn",
-                        badgeText = "Cá nhân",
+                    AmbientSectionHeader(
+                        title = "Nhạc từ thiết bị",
                         count = uiState.customTracks.size,
-                        isHighlightedGroup = true,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                     )
                 }
 
@@ -381,56 +365,26 @@ fun AmbientMusicScreen(
 }
 
 @Composable
-private fun AmbientSummaryHeaderCard(
-    totalTracksCount: Int,
-    customTracksCount: Int,
-    activeTrackTitle: String,
+private fun AmbientSectionHeader(
+    title: String,
+    count: Int,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = SurfaceContainer,
-        border = BorderStroke(1.dp, OutlineVariant.copy(alpha = 0.3f))
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Không gian Nhạc nền & Thư giãn",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = OnSurface
-                )
-                Text(
-                    text = if (customTracksCount > 0) {
-                        "Đã thêm $customTracksCount bài • $totalTracksCount bản nhạc"
-                    } else {
-                        "$totalTracksCount bản nhạc"
-                    },
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = Tertiary
-                )
-            }
-            Text(
-                text = "Đang chọn mặc định: $activeTrackTitle • Phát lặp êm dịu song song cùng giọng đọc sách",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = OnSurfaceVariant
-            )
-        }
+        Text(
+            text = "$title ($count)",
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = OnSurfaceVariant
+        )
     }
 }
 

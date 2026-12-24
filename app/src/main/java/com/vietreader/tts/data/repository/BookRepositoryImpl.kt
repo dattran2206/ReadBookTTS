@@ -2761,6 +2761,7 @@ class BookRepositoryImpl : BookRepository {
         val driveMgr = googleDriveSyncManager ?: return@withContext
         val storage = localStorage ?: return@withContext
         if (driveMgr.getSignedInAccount() == null) {
+            Log.d(TAG, "Cloud backup check skipped: not signed in to Google Drive")
             _newCloudBackupSuggestion.value = null
             return@withContext
         }
@@ -2777,13 +2778,20 @@ class BookRepositoryImpl : BookRepository {
             return@withContext
         }
         if (remoteMillis == null) {
+            Log.d(TAG, "Cloud backup check: no remote backup found on Drive")
             _newCloudBackupSuggestion.value = null
             return@withContext
         }
+        val localMillis = _appSettings.value.lastBackupTimestamp
+        val dismissedMillis = storage.loadDismissedRemoteBackupTimestamp()
         val shouldSuggest = WordwaveLocalStorage.shouldSuggestRemoteBackup(
             remoteTimestampMillis = remoteMillis,
-            localLastBackupMillis = _appSettings.value.lastBackupTimestamp,
-            dismissedRemoteTimestampMillis = storage.loadDismissedRemoteBackupTimestamp()
+            localLastBackupMillis = localMillis,
+            dismissedRemoteTimestampMillis = dismissedMillis
+        )
+        Log.d(
+            TAG,
+            "Cloud backup check: remote=$remoteMillis local=$localMillis dismissed=$dismissedMillis shouldSuggest=$shouldSuggest"
         )
         if (shouldSuggest) {
             val zone = java.time.ZoneId.systemDefault()

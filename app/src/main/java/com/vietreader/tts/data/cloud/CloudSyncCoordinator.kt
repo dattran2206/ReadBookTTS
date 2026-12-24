@@ -535,6 +535,7 @@ class CloudSyncCoordinator(
         var missingBookFilesCount = 0
 
         val bArray = root.optJSONArray("books")
+        val matchedLocalIndices = HashSet<Int>()
         if (bArray != null && bArray.length() > 0) {
             val booksDir = File(context.filesDir, "books").apply { mkdirs() }
             val booksDirCanonical = booksDir.canonicalPath
@@ -605,6 +606,7 @@ class CloudSyncCoordinator(
                 )
 
                 if (matchedIdx >= 0) {
+                    matchedLocalIndices.add(matchedIdx)
                     val existing = workingBooks[matchedIdx]
                     workingBooks[matchedIdx] = applyBackedUpProgressToBook(
                         book = existing,
@@ -690,6 +692,27 @@ class CloudSyncCoordinator(
             }
         }
 
+        val finalBooks = if (bArray != null) {
+            val originalCount = currentBooks.size
+            val filesDirCanonical = context.filesDir.canonicalPath
+            val removedBooks = ArrayList<Book>()
+            val keptBooks = ArrayList<Book>(workingBooks.size)
+            for (idx in workingBooks.indices) {
+                val book = workingBooks[idx]
+                if (idx < originalCount && idx !in matchedLocalIndices) {
+                    removedBooks.add(book)
+                } else {
+                    keptBooks.add(book)
+                }
+            }
+            removedBooks.forEach { removed ->
+                cleanupRemovedLocalBookFiles(removed, filesDirCanonical)
+            }
+            keptBooks
+        } else {
+            workingBooks
+        }
+
         return RestoredBackupData(
             updatedSettings = updatedSettings,
             readingStats = restoredStats,
@@ -697,12 +720,30 @@ class CloudSyncCoordinator(
             defaultVoiceId = restoredDefaultVoiceId,
             pronunciationRules = restoredRules,
             ambientSettings = restoredAmbient,
-            updatedBooks = workingBooks,
+            updatedBooks = finalBooks,
             restoredBooksCount = restoredBooksCount,
             downloadedBooksCount = downloadedBooksCount,
             missingBookFilesCount = missingBookFilesCount,
             restoredRulesCount = restoredRulesCount
         )
+    }
+
+    private fun cleanupRemovedLocalBookFiles(book: Book, filesDirCanonical: String) {
+        val paths = listOfNotNull(
+            book.epubFilePath?.takeIf { it.isNotBlank() },
+            book.coverImagePath?.takeIf { it.isNotBlank() },
+            book.epubFilePath?.takeIf { it.isNotBlank() }?.let { "$it.chapters.v2.idx" }
+        )
+        for (rawPath in paths) {
+            runCatching {
+                val file = File(rawPath)
+                if (file.exists() && file.canonicalPath.startsWith(filesDirCanonical)) {
+                    file.delete()
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed deleting removed book file $rawPath: ${e.message}")
+            }
+        }
     }
 
     private fun findMatchingBookIndex(
